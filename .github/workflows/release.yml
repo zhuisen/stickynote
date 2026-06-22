@@ -26,18 +26,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 9
+      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || matrix.platform == 'macos-13' && 'x86_64-apple-darwin' || '' }}
+      - uses: dtolnay/rust-toolchain@stable # host target (arm64 on macos-latest, x86_64 on macos-13) is pre-installed
 
       - uses: swatinem/rust-cache@v2
         with:
