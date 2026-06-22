@@ -1,0 +1,602 @@
+import { Editor, Extension } from '@tiptap/core'
+import StarterKit from '@tiptap/starter-kit'
+import TaskList from '@tiptap/extension-task-list'
+import TaskItem from '@tiptap/extension-task-item'
+import Placeholder from '@tiptap/extension-placeholder'
+import Collaboration from '@tiptap/extension-collaboration'
+import ListKeymap from '@tiptap/extension-list-keymap'
+import Underline from '@tiptap/extension-underline'
+import Highlight from '@tiptap/extension-highlight'
+import Link from '@tiptap/extension-link'
+import TextStyle from '@tiptap/extension-text-style'
+import Color from '@tiptap/extension-color'
+import * as Y from 'yjs'
+import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob } from '@stickynote/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+
+// mirrors @tauri-apps/api's (non-exported) ResizeDirection union
+type RzDir = 'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West'
+// native-menu command routed from Rust: act only if target === this window's label
+interface MenuCmd {
+  target: string
+  arg: string
+}
+import { LogicalSize } from '@tauri-apps/api/dpi'
+import { emit, listen } from '@tauri-apps/api/event'
+import { Menu } from '@tauri-apps/api/menu'
+import { ask, message } from '@tauri-apps/plugin-dialog'
+import { SnImage } from './snImage.js'
+import { loadNote, saveNote, putBlob, getBlob, flushAck, setWindowAlpha } from './store.js'
+import { COLORS, COLLAPSED_H, FONT_SIZES, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE } from './types.js'
+import './style.css'
+
+/**
+ * One floating desktop sticky note (one Tauri window per note, macOS-Stickies style).
+ * LIGHTWEIGHT by default: the note is mostly its content. The drag bar, formatting
+ * toolbar and color picker stay out of the way and only appear on hover, so on the
+ * desktop the sticky looks clean. It owns this note's Yjs doc, persists it locally,
+ * and reports title/color/geometry/close to the manager via Tauri events.
+ */
+
+const win = getCurrentWindow()
+const params = new URLSearchParams(location.search)
+const noteId = params.get('note') ?? ''
+let color = params.get('color') ?? 'butter'
+// folded state is persisted by the manager: this window may open already collapsed.
+const startCollapsed = params.get('collapsed') === '1'
+const startExpandedH = Number(params.get('eh')) || 0
+const startTitle = params.get('t') ?? '' // manager's manifest title — shown on the strip instantly
+const startFontPx = Number(params.get('fp')) || DEFAULT_FONT
+const startOnTop = params.get('top') !== '0' // default float-on-top
+const startTranslucent = params.get('tl') === '1'
+const TRANSLUCENT_ALPHA = 0.78 // translucent enough to see through, opaque enough to read
+
+// readable text (foreground) colors for the 文字颜色 menu — darker than the pastel note bgs
+const TEXT_COLORS: Record<string, string> = {
+  red: '#e5484d',
+  orange: '#f76808',
+  yellow: '#e2a200',
+  green: '#30a46c',
+  blue: '#0091ff',
+  purple: '#8e4ec6',
+  gray: '#889096',
+}
+
+// Enter carries the active marks (ProseMirror default); Shift+Enter inserts a break and RESETS
+// to default formatting (clears bold/italic/highlight/color stored marks), per user request.
+const ShiftEnterReset = Extension.create({
+  name: 'shiftEnterReset',
+  priority: 1000, // beat StarterKit's HardBreak so our Shift-Enter binding wins
+  addKeyboardShortcuts() {
+    return {
+      'Shift-Enter': () => this.editor.chain().setHardBreak().unsetAllMarks().run(),
+    }
+  },
+})
+
+const blobCache = new Map<string, Uint8Array>()
+const doc = createNoteDoc()
+let editor: Editor | null = null
+let lastTitle = ''
+let collapsed = false
+let expandedH = 0
+let suppressGeom = false
+let onTop = startOnTop
+let translucent = startTranslucent
+
+const root = document.querySelector<HTMLDivElement>('#sticky')!
+root.innerHTML = `
+  <div class="bar" id="bar" data-tauri-drag-region>
+    <button class="colorbtn" id="colorbtn" title="颜色"></button>
+    <div class="grow" data-tauri-drag-region></div>
+    <button class="x" id="close" title="收起便签">✕</button>
+  </div>
+  <div class="fold-view" id="foldview" data-tauri-drag-region></div>
+  <div class="pop" id="pop" hidden></div>
+  <div class="linkbar" id="linkbar" hidden><input id="linkurl" type="text" placeholder="链接 URL — 回车确认，Esc 取消" /></div>
+  <div class="tools" id="tools">
+    <button class="tb" data-cmd="bold" title="加粗 ⌘B"><b>B</b></button>
+    <button class="tb" data-cmd="italic" title="斜体 ⌘I"><i>I</i></button>
+    <button class="tb" data-cmd="underline" title="下划线 ⌘U"><u>U</u></button>
+    <button class="tb" data-cmd="h2" title="标题 ⌘⌥2">H</button>
+    <button class="tb" data-cmd="bullet" title="项目符号 ⌘⇧8">•—</button>
+    <button class="tb" data-cmd="ordered" title="编号列表 ⌘⇧7">1.</button>
+    <button class="tb" data-cmd="task" title="勾选清单">☑</button>
+    <button class="tb" data-cmd="image" title="插入图片（加密）">📷</button>
+  </div>
+  <div class="edit" id="edit"></div>
+  <div class="rz rz-w" data-dir="West"></div>
+  <div class="rz rz-e" data-dir="East"></div>
+  <div class="rz rz-s" data-dir="South"></div>
+  <div class="rz rz-sw" data-dir="SouthWest"></div>
+  <div class="rz rz-se" data-dir="SouthEast"></div>
+  <input type="file" id="filepick" accept="image/*" hidden />
+`
+
+function hexOf(key: string): string {
+  return COLORS.find((c) => c.key === key)?.hex ?? '#fff7d6'
+}
+function applyColor(c: string): void {
+  color = c
+  document.body.dataset.snColor = c
+  ;($('#colorbtn') as HTMLButtonElement).style.background = hexOf(c)
+}
+let fontPx = startFontPx
+function applyFont(px: number): void {
+  fontPx = px
+  document.documentElement.style.setProperty('--note-font', `${px}px`) // headings scale via em
+}
+/** ⌘+/⌘- step the note's base font size through FONT_SIZES, persist via the manager. */
+function stepFont(delta: number): void {
+  let i = FONT_SIZES.indexOf(fontPx as (typeof FONT_SIZES)[number])
+  if (i === -1) {
+    // current size isn't on the ladder (legacy) — snap to the nearest rung first
+    i = FONT_SIZES.reduce((best, s, idx) => (Math.abs(s - fontPx) < Math.abs(FONT_SIZES[best]! - fontPx) ? idx : best), 0)
+  }
+  const ni = Math.max(0, Math.min(FONT_SIZES.length - 1, i + delta))
+  applyFont(FONT_SIZES[ni]!)
+  void emit(EV_META, { id: noteId, patch: { fontPx } })
+}
+function $(s: string): HTMLElement {
+  return root.querySelector<HTMLElement>(s)!
+}
+$('#pop').innerHTML = COLORS.map(
+  (c) => `<button class="dot" data-color="${c.key}" style="background:${c.hex}" title="${c.name}"></button>`,
+).join('')
+applyColor(color)
+applyFont(startFontPx) // restore this note's saved font size
+if (startTranslucent) void setWindowAlpha(TRANSLUCENT_ALPHA) // restore 半透明
+
+/** Set the folded-strip title; center it if it fits, else left-align + end-ellipsis (readable start). */
+function setFoldTitle(text: string): void {
+  const el = $('#foldview')
+  el.textContent = text
+  el.classList.toggle('is-overflow', el.scrollWidth > el.clientWidth + 1)
+}
+
+// Boot folded SYNCHRONOUSLY using the manager-provided title — the strip shows the right text
+// immediately, with no flash of the expanded body and no dependency on editor-init timing.
+if (startCollapsed) {
+  document.body.classList.add('collapsed')
+  collapsed = true
+  expandedH = startExpandedH || 260
+  setFoldTitle(startTitle || '便签')
+}
+
+async function boot(): Promise<void> {
+  const saved = await loadNote(noteId)
+  if (saved) {
+    try {
+      Y.applyUpdate(doc, saved)
+    } catch {
+      /* corrupt note — open empty rather than refuse */
+    }
+  }
+  for (const ref of collectBlobRefs(doc)) {
+    const ct = await getBlob(ref.blobId)
+    if (ct) blobCache.set(ref.blobId, ct)
+  }
+  editor = new Editor({
+    element: $('#edit'),
+    extensions: [
+      StarterKit.configure({ history: false }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      ListKeymap, // fixes list Backspace/Delete/Enter edge cases (exit list, can't-delete-bullet)
+      Underline, // ⌘U
+      Highlight, // 高亮 ⌘⇧H
+      Link.configure({ openOnClick: false, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener noreferrer' } }),
+      TextStyle, // carrier for Color (文字颜色)
+      Color,
+      ShiftEnterReset,
+      Placeholder.configure({ placeholder: '写点什么…' }),
+      Collaboration.configure({ document: doc, field: 'body' }),
+      SnImage.configure({ getCiphertext: (id) => blobCache.get(id) }),
+    ],
+    autofocus: 'end',
+    editorProps: {
+      // copy paragraphs joined by a SINGLE newline, not the ProseMirror default \n\n — otherwise
+      // every Enter-separated line gets a blank line between it when pasted elsewhere
+      clipboardTextSerializer: (slice) => slice.content.textBetween(0, slice.content.size, '\n'),
+    },
+  })
+  lastTitle = deriveTitle(doc)
+  // collapsed state was initialized synchronously above; refresh the strip from the loaded doc,
+  // falling back to the manager-provided title if deriveTitle is momentarily empty during init.
+  if (collapsed) setFoldTitle(lastTitle || startTitle || '便签')
+
+  const save = debounce(() => {
+    void saveNote(noteId, Y.encodeStateAsUpdate(doc)).catch((e: unknown) => console.error('[save]', e))
+  }, 400)
+  doc.on('update', save)
+  // derive the title off the keystroke path (full-body serialize is too heavy per-key → typing lag)
+  const updateTitle = debounce(() => {
+    const title = deriveTitle(doc)
+    if (title !== lastTitle) {
+      lastTitle = title
+      if (collapsed) setFoldTitle(title || '便签')
+      void emit(EV_META, { id: noteId, patch: { title: title || '新便签', updatedAt: Date.now() } })
+    }
+  }, 300)
+  editor.on('transaction', updateTitle)
+
+  // native macOS menu bar (格式 / 颜色 / 删除) routes here. The backend emits GLOBALLY with the
+  // focused window's label as `target`; we act ONLY if it's us. (The frontend `listen` receives
+  // events for ANY target, so without this guard every window would react — that once deleted
+  // all notes at once and made non-focused windows' confirm() silently fail.)
+  const myLabel = win.label
+  void listen<MenuCmd>('menu:format', (e) => {
+    if (e.payload.target !== myLabel) return
+    runFormat(e.payload.arg)
+  })
+  void listen<MenuCmd>('menu:color', (e) => {
+    if (e.payload.target !== myLabel) return
+    applyColor(e.payload.arg)
+    void emit(EV_META, { id: noteId, patch: { color: e.payload.arg, updatedAt: Date.now() } })
+  })
+  // ⌘W: empty note -> delete instantly; note with content -> confirm first (focused window only)
+  void listen<MenuCmd>('menu:delete', (e) => {
+    if (e.payload.target !== myLabel) return
+    void requestDelete()
+  })
+  // 浮动在最前面 ⌥⌘F / 半透明 ⌥⌘T (focused note only)
+  void listen<MenuCmd>('menu:win', (e) => {
+    if (e.payload.target !== myLabel) return
+    if (e.payload.arg === 'ontop') void toggleOnTop()
+    else if (e.payload.arg === 'translucent') void toggleTranslucent()
+  })
+  // 全部折叠 / 全部展开 — broadcast from the manager to every sticky
+  void listen<{ collapsed: boolean }>('sticky:setfold', (ev) => void setFoldState(ev.payload.collapsed))
+
+  const sf = await win.scaleFactor()
+  const reportGeom = debounce(async () => {
+    if (suppressGeom || collapsed) return
+    const pos = await win.outerPosition()
+    const size = await win.outerSize()
+    void emit(EV_META, {
+      id: noteId,
+      patch: {
+        x: Math.round(pos.x / sf),
+        y: Math.round(pos.y / sf),
+        w: Math.round(size.width / sf),
+        h: Math.round(size.height / sf),
+      },
+    })
+  }, 350)
+  void win.onMoved(reportGeom)
+  void win.onResized(() => {
+    if (collapsed) setFoldTitle(lastTitle || '便签') // re-evaluate centered-vs-left as width changes
+    reportGeom()
+  })
+
+  void win.onCloseRequested(async (e) => {
+    e.preventDefault()
+    try {
+      await saveNote(noteId, Y.encodeStateAsUpdate(doc)) // finish the write before destroy (P0-1/P1-C)
+    } catch (err: unknown) {
+      console.error('[close save]', err)
+      // P1-C: don't destroy on save failure → no data loss
+      await message('保存失败，便签未关闭（请检查磁盘）。', { title: '保存失败', kind: 'error' })
+      return
+    }
+    if (collapsed) {
+      // P1-B: folded → manager's manifest geometry is stale; push the real one before closing
+      try {
+        const psf = await win.scaleFactor()
+        const ppos = await win.outerPosition()
+        await emit(EV_META, {
+          id: noteId,
+          patch: { x: Math.round(ppos.x / psf), y: Math.round(ppos.y / psf), h: expandedH || 260 },
+        })
+      } catch {
+        /* best-effort geometry flush */
+      }
+    }
+    await emit(EV_CLOSED, { id: noteId }) // P0-B: await so destroy() can't drop the close event
+    await win.destroy()
+  })
+  // tray「退出」flush hook (P0-2/P0-A): persist this note, then ack the quit handshake
+  void listen('app:quit', async () => {
+    try {
+      await saveNote(noteId, Y.encodeStateAsUpdate(doc))
+    } catch (err: unknown) {
+      console.error('[quit save]', err)
+    }
+    await flushAck()
+  })
+}
+void boot()
+
+// double-click the bar to fold the sticky down to a single strip (macOS Stickies gesture)
+$('#bar').addEventListener('dblclick', (e) => {
+  if ((e.target as HTMLElement).closest('button')) return
+  void toggleCollapse()
+})
+let toggling = false
+
+async function toggleCollapse(): Promise<void> {
+  if (toggling) return // re-entrancy guard (P1-A)
+  toggling = true
+  try {
+    const sf = await win.scaleFactor()
+    const size = await win.outerSize()
+    const w = Math.round(size.width / sf)
+    const from = Math.round(size.height / sf)
+    suppressGeom = true
+    if (!collapsed) {
+      // collapsing: swap to the folded title view, then snap to the strip (instant — no webview artifacts)
+      collapsed = true
+      expandedH = from
+      document.body.classList.add('collapsed')
+      setFoldTitle(lastTitle || '便签')
+      await win.setSize(new LogicalSize(w, COLLAPSED_H))
+      // persist folded state + the EXPANDED height (from) so it reopens folded and can restore
+      await emit(EV_META, { id: noteId, patch: { collapsed: true, w, h: from } })
+    } else {
+      // expanding: snap to full height, then reveal content
+      await win.setSize(new LogicalSize(w, expandedH || 260))
+      collapsed = false
+      document.body.classList.remove('collapsed')
+      const pos = await win.outerPosition()
+      await emit(EV_META, {
+        id: noteId,
+        patch: { x: Math.round(pos.x / sf), y: Math.round(pos.y / sf), w, h: expandedH || 260, collapsed: false },
+      })
+    }
+  } finally {
+    window.setTimeout(() => {
+      suppressGeom = false
+    }, 150)
+    toggling = false
+  }
+}
+
+/**
+ * ⌘W delete (distinct from the ✕ button, which only 收起/hides). An empty note is throwaway
+ * → delete with no friction; a note with content asks for confirmation first. Either way we
+ * tell the manager to purge it (manifest + file + blobs), then force-destroy this window.
+ */
+async function requestDelete(): Promise<void> {
+  const empty = editor ? editor.isEmpty : true
+  if (!empty) {
+    // native dialog — window.confirm is unreliable in Tauri 2 webviews (esp. borderless ones)
+    const ok = await ask('删除这条便签？删除后无法恢复。', {
+      title: '删除便签',
+      kind: 'warning',
+      okLabel: '删除',
+      cancelLabel: '取消',
+    })
+    if (!ok) return
+  }
+  await emit(EV_DELETE, { id: noteId })
+  await win.destroy() // force-destroy: bypass onCloseRequested (which saves + 收起 instead)
+}
+
+/** ⌘K: reveal the link bubble prefilled with any existing href; Enter applies, Esc cancels. */
+function promptLink(): void {
+  if (!editor) return
+  const inp = $('#linkurl') as HTMLInputElement
+  inp.value = (editor.getAttributes('link').href as string) || ''
+  $('#linkbar').hidden = false
+  inp.focus()
+  inp.select()
+}
+
+/** Copy the whole note as plain text (strips all formatting). */
+async function copyPlain(): Promise<void> {
+  if (!editor) return
+  try {
+    await navigator.clipboard.writeText(editor.getText({ blockSeparator: '\n' }))
+  } catch (err: unknown) {
+    console.error('[copyPlain]', err)
+  }
+}
+
+/** Dispatch a formatting command — shared by the native menu, ⌘ shortcuts, and the right-click menu. */
+function runFormat(arg: string): void {
+  if (!editor) return
+  if (arg.startsWith('tcolor:')) {
+    const key = arg.slice('tcolor:'.length)
+    const chain = editor.chain().focus()
+    if (key === 'default' || !TEXT_COLORS[key]) chain.unsetColor().run()
+    else chain.setColor(TEXT_COLORS[key]!).run()
+    return
+  }
+  if (arg === 'link') { promptLink(); return }
+  if (arg === 'copyplain') { void copyPlain(); return }
+  const chain = editor.chain().focus()
+  switch (arg) {
+    case 'bold': chain.toggleBold().run(); break
+    case 'italic': chain.toggleItalic().run(); break
+    case 'underline': chain.toggleUnderline().run(); break
+    case 'strike': chain.toggleStrike().run(); break
+    case 'highlight': chain.toggleHighlight().run(); break
+    case 'code': chain.toggleCode().run(); break
+    case 'codeblock': chain.toggleCodeBlock().run(); break
+    case 'blockquote': chain.toggleBlockquote().run(); break
+    case 'hr': chain.setHorizontalRule().run(); break
+    case 'h1': chain.toggleHeading({ level: 1 }).run(); break
+    case 'h2': chain.toggleHeading({ level: 2 }).run(); break
+    case 'h3': chain.toggleHeading({ level: 3 }).run(); break
+    case 'bullet': chain.toggleBulletList().run(); break
+    case 'ordered': chain.toggleOrderedList().run(); break
+    case 'task': chain.toggleTaskList().run(); break
+    case 'undo': editor.commands.undo(); break
+    case 'redo': editor.commands.redo(); break
+    case 'fontup': stepFont(1); break
+    case 'fontdown': stepFont(-1); break
+  }
+}
+
+/** 浮动在最前面 toggle — flip always-on-top for this note and persist it. */
+async function toggleOnTop(): Promise<void> {
+  onTop = !onTop
+  await win.setAlwaysOnTop(onTop)
+  void emit(EV_META, { id: noteId, patch: { onTop } })
+}
+
+/** 半透明 toggle — flip this note's window opacity (NSWindow.alphaValue) and persist it. */
+async function toggleTranslucent(): Promise<void> {
+  translucent = !translucent
+  await setWindowAlpha(translucent ? TRANSLUCENT_ALPHA : 1)
+  void emit(EV_META, { id: noteId, patch: { translucent } })
+}
+
+/** Fold/unfold to a target state (drives 全部折叠 / 全部展开); no-op if already there. */
+async function setFoldState(target: boolean): Promise<void> {
+  if (target !== collapsed) await toggleCollapse()
+}
+
+async function insertImage(bytes: Uint8Array, mime: string, name: string): Promise<void> {
+  if (!editor) return
+  const env = encryptBlob(bytes)
+  blobCache.set(env.blobId, env.ciphertext)
+  try {
+    await putBlob(env.blobId, env.ciphertext)
+  } catch {
+    blobCache.delete(env.blobId)
+    return
+  }
+  editor
+    .chain()
+    .focus()
+    .insertContent({
+      type: 'snImage',
+      attrs: { blobId: env.blobId, blobKey: env.blobKey, nonce: env.nonce, mime, alt: name },
+    })
+    .run()
+}
+
+const filepick = $('#filepick') as HTMLInputElement
+root.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement).closest('button')
+  if (!btn) return
+  if (btn.id === 'close') {
+    void win.close()
+    return
+  }
+  if (btn.id === 'colorbtn') {
+    $('#pop').toggleAttribute('hidden')
+    return
+  }
+  const c = btn.getAttribute('data-color')
+  if (c) {
+    applyColor(c)
+    $('#pop').setAttribute('hidden', '')
+    void emit(EV_META, { id: noteId, patch: { color: c, updatedAt: Date.now() } })
+    return
+  }
+  if (btn.classList.contains('tb') && editor) {
+    const chain = editor.chain().focus()
+    switch (btn.dataset.cmd) {
+      case 'bold': chain.toggleBold().run(); break
+      case 'italic': chain.toggleItalic().run(); break
+      case 'underline': chain.toggleUnderline().run(); break
+      case 'h2': chain.toggleHeading({ level: 2 }).run(); break
+      case 'bullet': chain.toggleBulletList().run(); break
+      case 'ordered': chain.toggleOrderedList().run(); break
+      case 'task': chain.toggleTaskList().run(); break
+      case 'image': filepick.click(); break
+    }
+  }
+})
+filepick.addEventListener('change', async () => {
+  const f = filepick.files?.[0]
+  filepick.value = ''
+  if (f) await insertImage(new Uint8Array(await f.arrayBuffer()), f.type, f.name)
+})
+
+// link bubble (⌘K): Enter applies the URL to the selection (or inserts it), Esc/blur cancels
+const linkInput = $('#linkurl') as HTMLInputElement
+linkInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    const url = linkInput.value.trim()
+    $('#linkbar').hidden = true
+    if (!editor) return
+    const chain = editor.chain().focus()
+    if (!url) chain.extendMarkRange('link').unsetLink().run()
+    else if (editor.state.selection.empty)
+      chain.insertContent({ type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url } }] }).run()
+    else chain.extendMarkRange('link').setLink({ href: url }).run()
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    $('#linkbar').hidden = true
+    editor?.chain().focus().run()
+  }
+})
+linkInput.addEventListener('blur', () => {
+  $('#linkbar').hidden = true
+})
+
+// right-click context menu — a NATIVE Tauri popup (an HTML menu is clipped by the tiny note
+// window; a native menu floats above it, so every item is reachable). Mirrors the Format menu.
+let ctxMenuPromise: Promise<Menu> | null = null
+function buildContextMenu(): Promise<Menu> {
+  return Menu.new({
+    items: [
+      { text: '加粗', action: () => runFormat('bold') },
+      { text: '斜体', action: () => runFormat('italic') },
+      { text: '下划线', action: () => runFormat('underline') },
+      { text: '删除线', action: () => runFormat('strike') },
+      { text: '高亮', action: () => runFormat('highlight') },
+      { text: '行内代码', action: () => runFormat('code') },
+      { item: 'Separator' },
+      { text: '链接…', action: () => runFormat('link') },
+      {
+        text: '文字颜色',
+        items: [
+          { text: '默认', action: () => runFormat('tcolor:default') },
+          { item: 'Separator' },
+          { text: '红', action: () => runFormat('tcolor:red') },
+          { text: '橙', action: () => runFormat('tcolor:orange') },
+          { text: '黄', action: () => runFormat('tcolor:yellow') },
+          { text: '绿', action: () => runFormat('tcolor:green') },
+          { text: '蓝', action: () => runFormat('tcolor:blue') },
+          { text: '紫', action: () => runFormat('tcolor:purple') },
+          { text: '灰', action: () => runFormat('tcolor:gray') },
+        ],
+      },
+      { item: 'Separator' },
+      { text: '标题 1', action: () => runFormat('h1') },
+      { text: '标题 2', action: () => runFormat('h2') },
+      { text: '标题 3', action: () => runFormat('h3') },
+      { item: 'Separator' },
+      { text: '项目符号', action: () => runFormat('bullet') },
+      { text: '编号列表', action: () => runFormat('ordered') },
+      { text: '勾选清单', action: () => runFormat('task') },
+      { item: 'Separator' },
+      { text: '引用', action: () => runFormat('blockquote') },
+      { text: '代码块', action: () => runFormat('codeblock') },
+      { text: '分隔线', action: () => runFormat('hr') },
+      { item: 'Separator' },
+      { text: '复制为纯文本', action: () => runFormat('copyplain') },
+    ],
+  })
+}
+document.addEventListener('contextmenu', (e) => {
+  if ((e.target as HTMLElement).closest('#linkbar')) return // keep native menu in the URL input
+  e.preventDefault() // suppress the default webview menu
+  if (collapsed || !editor) return
+  if (!ctxMenuPromise) ctxMenuPromise = buildContextMenu()
+  void ctxMenuPromise.then((m) => m.popup()).catch((err: unknown) => console.error('[ctxmenu]', err))
+})
+
+// bigger resize hit-zones for the borderless window (UX-1): edges + bottom corners
+root.querySelectorAll<HTMLElement>('.rz').forEach((h) => {
+  h.addEventListener('mousedown', (ev) => {
+    const dir = h.dataset.dir as RzDir | undefined
+    if (dir) {
+      ev.preventDefault()
+      void win.startResizeDragging(dir)
+    }
+  })
+})
+
+function debounce<T extends unknown[]>(fn: (...a: T) => void, ms: number): (...a: T) => void {
+  let t = 0
+  return (...a: T) => {
+    window.clearTimeout(t)
+    t = window.setTimeout(() => fn(...a), ms)
+  }
+}

@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
+
+## [0.1.0] — 2026-06-22
+
+First alpha. Local-first, macOS + Windows rich-text sticky-note app (Tauri 2 + Tiptap + Yjs).
+
+### New
+- **Floating notes** — one borderless, always-on-top window per note; 8 bright Apple-style colors that auto-cycle on each new note; cascade placement near screen center.
+- **Rich text** — bold / italic / underline / strikethrough / highlight / inline code; headings 1–3; bullet, numbered, and checklist (Apple-style checkbox); blockquote, code block, horizontal rule; per-selection text color; links (⌘K, with auto-linking of typed/pasted URLs); inline images (encrypted at rest).
+- **Font size** — per-note ⌘= / ⌘− (Apple Stickies 调大/调小).
+- **Fold** — double-click to collapse a note to a single 20 px strip; folded state, geometry, color, font, and float/translucent flags all persist across restarts.
+- **Window ops** (Apple-Stickies parity) — float on top ⌥⌘F, translucent ⌥⌘T, collapse/expand all, bring all to front, hide all ⌘H / show all ⌘S.
+- **Menus & shortcuts** — native macOS menu bar (文件 / 编辑 / 格式 / 颜色 / 窗口) plus a native Chinese right-click formatting menu; tray icon (new / list / quit); new note ⌘N and global ⌘⇧N; delete ⌘W.
+- **Storage** — per-note Yjs CRDT doc + JSON manifest with atomic writes; content-addressed, E2EE-enveloped image blobs (XChaCha20-Poly1305 + BLAKE2b-256); durable delete with orphan-blob garbage collection.
+
+### Improved
+- `Enter` carries the active formatting; `Shift+Enter` resets to default.
+- Copy / "copy as plain text" use single-newline serialization (no blank line inserted between paragraphs).
+- Native OS dialogs (Tauri dialog plugin) for delete confirmation and errors, replacing unreliable `window.confirm`/`alert`.
+
+### Fixed
+- 12 bugs from the bug-hunt + two-party review (quit/flush handshake, close-event ordering, fold re-entrancy, strict write propagation, orphan/TOCTOU guards, blob GC, temp-file cleanup) — see [`docs/BUGHUNT_20260620.md`](docs/BUGHUNT_20260620.md).
+- Menu/right-click actions target only the focused note (no cross-window broadcast).
+- Folded title persists and shows immediately on reopen; the close × is clickable on the folded strip.

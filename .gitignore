@@ -1,0 +1,27 @@
+# deps / build
+node_modules/
+dist/
+**/target/
+*.tsbuildinfo
+
+# tauri generated (regenerated on build)
+apps/desktop/src-tauri/gen/
+
+# runtime / scratch (per global filesystem conventions)
+output/
+scratch/
+.omc/
+
+# secrets / local env
+.env
+.env.*
+!.env.example
+*.pem
+.secrets/
+
+# os / editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

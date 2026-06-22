@@ -1,0 +1,28 @@
+{
+  "name": "@stickynote/demo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser demo: two devices editing the same sticky note live via @stickynote/core (Yjs CRDT). Showcases D1/D3 + §12 UI.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@stickynote/core": "workspace:*",
+    "@tiptap/core": "^2.11.5",
+    "@tiptap/extension-collaboration": "^2.11.5",
+    "@tiptap/extension-placeholder": "^2.11.5",
+    "@tiptap/extension-task-item": "^2.11.5",
+    "@tiptap/extension-task-list": "^2.11.5",
+    "@tiptap/pm": "^2.11.5",
+    "@tiptap/starter-kit": "^2.11.5",
+    "y-prosemirror": "^1.2.15",
+    "yjs": "^13.6.21"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7"
+  }
+}

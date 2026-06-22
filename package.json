@@ -1,0 +1,12 @@
+{
+  "name": "stickynote",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-device (macOS + Windows) rich-text sticky-note app — self-hosted E2EE sync. See docs/BUILD_PLAN.md.",
+  "packageManager": "pnpm@9.15.4",
+  "scripts": {
+    "test": "pnpm -r test",
+    "test:core": "pnpm --filter @stickynote/core test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

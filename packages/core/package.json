@@ -1,0 +1,29 @@
+{
+  "name": "@stickynote/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure-TS domain core: Yjs note/index CRDT model, blob envelope (D3-amended), SyncProvider seam. No native deps. Validates D1/D2/D3 (review S-0).",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^1.2.1",
+    "@noble/hashes": "^1.7.1",
+    "uuid": "^11.0.5",
+    "yjs": "^13.6.21"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.6",
+    "fast-check": "^3.23.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.4"
+  }
+}

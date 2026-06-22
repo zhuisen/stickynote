@@ -1,0 +1,186 @@
+:root {
+  --bg: #f5f5f7;
+  --fg: #1d1d1f;
+  --muted: #6e6e73;
+  --card: #ffffff;
+  --line: #e4e4e8;
+  --accent: #e8a704;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, 'PingFang SC',
+    'Microsoft YaHei', sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1a1a1e;
+    --fg: #f2f2f5;
+    --muted: #9a9aa2;
+    --card: #26262b;
+    --line: #36363c;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+
+/* ===================== MANAGER (index.html) ===================== */
+body:not(.sticky) { background: var(--bg); color: var(--fg); overflow: hidden; }
+.mgr { display: flex; flex-direction: column; height: 100vh; padding: 14px 12px 10px; }
+.mgr-head { font-size: 16px; font-weight: 680; padding: 2px 4px 12px; }
+.mgr-head .logo { margin-right: 4px; }
+.search {
+  border: 1px solid var(--line); background: var(--card); color: var(--fg);
+  border-radius: 9px; padding: 7px 11px; font-size: 13px; outline: none; margin-bottom: 10px;
+}
+.search:focus { border-color: var(--accent); }
+.mgr-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.row { display: flex; align-items: center; border-radius: 9px; }
+.row:hover { background: rgba(0, 0, 0, 0.05); }
+@media (prefers-color-scheme: dark) { .row:hover { background: rgba(255, 255, 255, 0.06); } }
+.row-open {
+  flex: 1; display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer;
+  border: none; background: transparent; color: var(--fg); padding: 8px 6px 8px 10px; font-size: 13px;
+  min-width: 0;
+}
+.row-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cdot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.12); flex: none; }
+.open-dot { width: 6px; height: 6px; border-radius: 50%; background: #34c759; flex: none; }
+.row-x { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 4px 10px; opacity: 0.4; }
+.row:hover .row-x { opacity: 1; }
+.row-x:hover { color: #ff453a; }
+.empty { color: var(--muted); font-size: 12.5px; padding: 14px 8px; }
+.newbtn {
+  margin-top: 8px; border: 1px dashed var(--line); background: transparent; color: var(--muted);
+  border-radius: 10px; padding: 9px; font-size: 13px; cursor: pointer;
+}
+.newbtn:hover { border-color: var(--muted); color: var(--fg); }
+.mgr-foot { font-size: 11px; color: var(--muted); padding: 8px 4px 2px; }
+
+/* ===================== STICKY WINDOW (sticky.html) ===================== */
+/* paper-light colors regardless of system theme — a sticky note looks like paper */
+body.sticky { margin: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; color: #1d1d1f; background: var(--note-bg, #fff7d6); }
+body.sticky[data-sn-color='butter']   { --note-bg: #ffe875; }
+body.sticky[data-sn-color='peach']    { --note-bg: #ffc56b; }
+body.sticky[data-sn-color='rose']     { --note-bg: #ff9db8; }
+body.sticky[data-sn-color='lavender'] { --note-bg: #c9a8f5; }
+body.sticky[data-sn-color='sky']      { --note-bg: #86c7ff; }
+body.sticky[data-sn-color='mint']     { --note-bg: #6fe0be; }
+body.sticky[data-sn-color='sage']     { --note-bg: #a8e66b; }
+body.sticky[data-sn-color='graphite'] { --note-bg: #cdd1d8; }
+
+#sticky { display: flex; flex-direction: column; height: 100vh; position: relative; }
+
+/* slim drag bar — blends into the paper; controls fade in on hover */
+.bar { height: 16px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px; }
+.bar .grow { flex: 1; height: 100%; }
+.fold-view { display: none; }
+/* collapsed: a clean colored card with a CENTERED title; freely resizable in BOTH dims (corner drag) */
+body.collapsed { overflow: hidden; }
+body.collapsed .tools, body.collapsed .edit, body.collapsed .pop { display: none; }
+body.collapsed .bar { position: absolute; top: 0; left: 0; right: 0; z-index: 3; }
+/* folded: the strip color already conveys the note color — hide the same-color (invisible) dot */
+body.collapsed .colorbtn { display: none; }
+body.collapsed .fold-view {
+  display: flex; position: absolute; inset: 0; z-index: 1;
+  align-items: center; justify-content: flex-start; /* left-aligned folded title */
+  padding: 2px 12px 2px 14px; text-align: left;
+  /* title scales with the strip HEIGHT (a 30px strip ≈ 14px text); width overflow -> ellipsis */
+  font-size: clamp(11px, 46vh, 16px); font-weight: 650; color: #1d1d1f;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* bigger resize hit-zones for the borderless window (UX-1) */
+.rz { position: absolute; z-index: 4; }
+.rz-w { left: 0; top: 8px; bottom: 8px; width: 7px; cursor: ew-resize; }
+.rz-e { right: 0; top: 8px; bottom: 8px; width: 7px; cursor: ew-resize; }
+.rz-s { left: 8px; right: 8px; bottom: 0; height: 8px; cursor: ns-resize; }
+.rz-sw { left: 0; bottom: 0; width: 16px; height: 16px; cursor: nesw-resize; }
+.rz-se { right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; }
+/* folded strip is fixed-height (20px): the bottom/corner + right-edge handles (z-index 4) would
+   sit OVER the close × (in the bar, z-index 3) in such a short window and steal its clicks. Drop
+   them when collapsed — the left edge still resizes width; the × stays clickable. */
+body.collapsed .rz-s,
+body.collapsed .rz-se,
+body.collapsed .rz-sw,
+body.collapsed .rz-e {
+  display: none;
+}
+.colorbtn { width: 13px; height: 13px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.25); cursor: pointer; padding: 0; opacity: 0.5; }
+body.sticky:hover .colorbtn { opacity: 1; }
+.x { border: none; background: transparent; cursor: pointer; font-size: 12px; color: rgba(0, 0, 0, 0.4); opacity: 0; padding: 0 2px; line-height: 1; }
+body.sticky:hover .x { opacity: 1; }
+.x:hover { color: #ff453a; }
+/* folded: keep the × always visible with a bigger hit area (the strip is tiny, hard to target) */
+body.collapsed .x { opacity: 1; padding: 0 7px; font-size: 13px; }
+
+.pop {
+  position: absolute; top: 24px; left: 8px; z-index: 20; display: flex; gap: 6px; flex-wrap: wrap; width: 158px;
+  background: rgba(255, 255, 255, 0.96); border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 10px; padding: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.pop[hidden] { display: none; }
+.pop .dot { width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.15); cursor: pointer; padding: 0; }
+.pop .dot:hover { transform: scale(1.12); }
+
+/* formatting toolbar — hidden until you hover the note (kept lightweight) */
+/* toolbar is in-flow but height-collapsible: 0 height when hidden (no white-space, content up),
+   expands on hover of the top zone and PUSHES content down (never overlaps it) */
+.tools {
+  flex: none; display: flex; gap: 2px; padding: 3px 8px;
+  max-height: 0; overflow: hidden; opacity: 0; pointer-events: none;
+  border-bottom: 1px solid transparent;
+  transition: max-height 0.16s ease, opacity 0.12s ease;
+}
+.bar:hover ~ .tools, .tools:hover, .tools:focus-within {
+  max-height: 30px; opacity: 1; pointer-events: auto; border-bottom-color: rgba(0, 0, 0, 0.06);
+}
+.tb { min-width: 24px; height: 22px; padding: 0 5px; border: 1px solid transparent; background: transparent; color: #1d1d1f; border-radius: 6px; cursor: pointer; font-size: 12px; opacity: 0.75; }
+.tb:hover { background: rgba(0, 0, 0, 0.08); opacity: 1; }
+
+.edit { flex: 1; overflow: auto; padding: 0 14px 12px; }
+/* --note-font is set per-note from the manifest (⌘+/⌘- adjusts it); headings scale with it (em) */
+.edit .ProseMirror { outline: none; min-height: 100%; font-size: var(--note-font, 14px); line-height: 1.6; color: #1d1d1f; }
+.ProseMirror h1, .ProseMirror h2 { font-size: 1.15em; font-weight: 680; margin: 8px 0 4px; }
+.ProseMirror p { margin: 5px 0; }
+/* list items are tight: paragraphs inside <li> carry no vertical margin, so the bullet/number/
+   checkbox lines up with the FIRST line of text instead of being pushed down 5px */
+.ProseMirror li p { margin: 0; }
+/* first content line hugs the top — no leading margin under the slim drag bar (UX: tight top) */
+.ProseMirror > :first-child { margin-top: 0; }
+.ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: rgba(0, 0, 0, 0.4); float: left; height: 0; pointer-events: none; }
+.ProseMirror ul { padding-left: 18px; }
+.ProseMirror ul[data-type='taskList'] { list-style: none; padding-left: 2px; }
+.ProseMirror ul[data-type='taskList'] li { display: flex; align-items: flex-start; gap: 7px; }
+.ProseMirror ul[data-type='taskList'] li > div { flex: 1; }
+.ProseMirror ul[data-type='taskList'] li[data-checked='true'] > div { color: rgba(0, 0, 0, 0.4); text-decoration: line-through; }
+/* Apple-style checkbox: empty rounded box → blue fill + white check when done (was an ugly black box) */
+/* center the checkbox against the first text line (14px text in a 1.6 line-box ≈ 3px top offset) */
+.ProseMirror ul[data-type='taskList'] li > label { margin-top: 3px; flex: none; user-select: none; }
+.ProseMirror ul[data-type='taskList'] input[type='checkbox'] {
+  appearance: none; -webkit-appearance: none; margin: 0; cursor: pointer; position: relative;
+  width: 15px; height: 15px; border: 1.5px solid rgba(0, 0, 0, 0.3); border-radius: 4px; background: transparent;
+}
+.ProseMirror ul[data-type='taskList'] input[type='checkbox']:checked { background: #0a84ff; border-color: #0a84ff; }
+.ProseMirror ul[data-type='taskList'] input[type='checkbox']:checked::after {
+  content: ''; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px;
+  border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+
+.sn-img { max-width: 100%; border-radius: 8px; margin: 5px 0; display: block; }
+/* formatting-batch nodes/marks */
+.ProseMirror h3 { font-size: 1.05em; font-weight: 660; margin: 7px 0 3px; }
+.ProseMirror a { color: #0a66c2; text-decoration: underline; cursor: pointer; }
+.ProseMirror mark { background: #ffe066; border-radius: 2px; padding: 0 1px; }
+.ProseMirror code { background: rgba(0, 0, 0, 0.08); border-radius: 4px; padding: 1px 4px; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 0.92em; }
+.ProseMirror pre { background: rgba(0, 0, 0, 0.08); border-radius: 6px; padding: 8px 10px; margin: 6px 0; overflow: auto; }
+.ProseMirror pre code { background: none; padding: 0; font-size: 0.9em; }
+.ProseMirror blockquote { border-left: 3px solid rgba(0, 0, 0, 0.25); padding-left: 10px; margin: 6px 0; color: rgba(0, 0, 0, 0.7); }
+.ProseMirror hr { border: none; border-top: 1px solid rgba(0, 0, 0, 0.22); margin: 9px 0; }
+
+/* link bubble (⌘K) — floats just under the bar */
+.linkbar { position: absolute; top: 24px; left: 8px; right: 8px; z-index: 20; }
+.linkbar[hidden] { display: none; }
+.linkbar input {
+  width: 100%; box-sizing: border-box; border: 1px solid rgba(0, 0, 0, 0.18); border-radius: 8px;
+  padding: 6px 9px; font-size: 12.5px; background: rgba(255, 255, 255, 0.97); color: #1d1d1f; outline: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
+.linkbar input:focus { border-color: #0a66c2; }

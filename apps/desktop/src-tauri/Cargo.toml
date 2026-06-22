@@ -1,0 +1,27 @@
+[package]
+name = "stickynote-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "stickynote — local-first rich-text sticky-note desktop app"
+authors = ["stickynote"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# native macOS smooth window resize (NSWindow setFrame:animate:)
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
