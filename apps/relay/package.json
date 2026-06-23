@@ -1,0 +1,25 @@
+{
+  "name": "@stickynote/relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "stickynote sync relay — dumb, zero-knowledge per-doc broadcast + blob stash. Only ever sees ciphertext.",
+  "main": "src/server.ts",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "dev": "tsx watch src/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@stickynote/core": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.6",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.4"
+  }
+}
