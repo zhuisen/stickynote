@@ -1,6 +1,6 @@
 [package]
 name = "stickynote-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "stickynote — local-first rich-text sticky-note desktop app"
 authors = ["stickynote"]

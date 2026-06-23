@@ -2,6 +2,18 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [0.2.0] — 2026-06-23 (sync — testing / pre-release)
+
+### New
+- **Cross-device sync** — self-built end-to-end-encrypted sync over a dumb, zero-knowledge relay (per-note content + a shared CRDT index for the note list). Each note's updates are sealed with a per-doc XChaCha20-Poly1305 key; the relay only ever sees ciphertext.
+- **One-tap pairing** — one device taps「生成匹配码」(generates a strong random workspace key, copied to clipboard); the other pastes the code →同步. No manual key typing.
+- **Cross-device images** — encrypted image blobs upload to the relay and resolve (cache → local disk → relay) with content-address verification at every layer.
+- Sync status dot + settings panel in the manager; sync is fully **additive** (off = the app is byte-for-byte unchanged).
+
+### Notes
+- Pre-release for cross-device testing. The relay must be reachable from both devices (a shared LAN IP or a public wss endpoint); the bundled default points at a local relay.
+- Cross-model reviewed (codex + Claude); data-integrity blockers (note resurrection, offline-tombstone propagation, workspace-partition) fixed — see `docs/REVIEW_SYNC_M3_20260623.md`.
+
 ## [0.1.0] — 2026-06-22
 
 First alpha. Local-first, macOS + Windows rich-text sticky-note app (Tauri 2 + Tiptap + Yjs).
