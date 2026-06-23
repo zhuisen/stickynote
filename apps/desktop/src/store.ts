@@ -44,6 +44,36 @@ export async function saveManifest(notes: NoteMeta[]): Promise<void> {
   const bytes = new TextEncoder().encode(JSON.stringify(notes))
   await callStrict('save_index', { bytes: Array.from(bytes) })
 }
+
+/** Synced shared-metadata CRDT index (Yjs V2 bytes), persisted per-workspace (name = workspace-scoped). */
+export async function loadSyncIndex(name: string): Promise<Uint8Array | null> {
+  const r = await call<number[] | null>('load_sync_index', { name })
+  return r ? new Uint8Array(r) : null
+}
+export async function saveSyncIndex(name: string, bytes: Uint8Array): Promise<void> {
+  await callStrict('save_sync_index', { name, bytes: Array.from(bytes) })
+}
+
+export interface SyncConfig {
+  enabled: boolean
+  relayUrl: string
+  token: string
+  /** user-entered workspace key/passphrase; HKDF-derived into Gk client-side */
+  workspaceKey: string
+}
+export async function loadSyncConfig(): Promise<SyncConfig | null> {
+  const r = await call<number[] | null>('load_sync_config')
+  if (!r) return null
+  try {
+    return JSON.parse(new TextDecoder().decode(new Uint8Array(r))) as SyncConfig
+  } catch {
+    return null
+  }
+}
+export async function saveSyncConfig(cfg: SyncConfig): Promise<void> {
+  const bytes = new TextEncoder().encode(JSON.stringify(cfg))
+  await callStrict('save_sync_config', { bytes: Array.from(bytes) })
+}
 export async function loadNote(id: string): Promise<Uint8Array | null> {
   const r = await call<number[] | null>('load_note', { id })
   return r ? new Uint8Array(r) : null

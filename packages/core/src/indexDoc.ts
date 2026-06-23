@@ -56,7 +56,13 @@ export function upsertNoteMeta(doc: Y.Doc, noteId: string, meta: Partial<NoteMet
       entry = new Y.Map<unknown>()
       notes.set(noteId, entry)
     }
-    for (const [k, v] of Object.entries(meta)) entry.set(k, v as unknown)
+    for (const [k, v] of Object.entries(meta)) {
+      // `deleted` is a GROW-ONLY tombstone: once true it can never go back to false. Otherwise a
+      // device that missed the tombstone re-asserts `deleted:false` with a higher Yjs clock and
+      // RESURRECTS a remotely-deleted note (cross-model review P0-1).
+      if (k === 'deleted' && v === false && entry.get('deleted') === true) continue
+      entry.set(k, v as unknown)
+    }
   })
 }
 

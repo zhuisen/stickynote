@@ -1,11 +1,25 @@
 import * as Y from 'yjs'
-import { newNoteId, createNoteDoc, appendParagraph, appendTaskItem, collectBlobRefs } from '@stickynote/core'
+import {
+  newNoteId,
+  createNoteDoc,
+  appendParagraph,
+  appendTaskItem,
+  collectBlobRefs,
+  createIndexDoc,
+  upsertNoteMeta,
+  tombstoneNote,
+  listLiveNotes,
+  readNoteMeta,
+  type DocHandle,
+} from '@stickynote/core'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen, emit } from '@tauri-apps/api/event'
 import { register } from '@tauri-apps/plugin-global-shortcut'
 import { ask, message } from '@tauri-apps/plugin-dialog'
 import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck } from './store.js'
+import { loadSyncIndex, saveSyncIndex, loadSyncConfig, saveSyncConfig, type SyncConfig } from './store.js'
 import { PERSISTENT } from './store.js'
+import { startSync, isSyncOn, openSyncedDoc, syncIndexDocId, onSyncStatus, type SyncStatus } from './sync.js'
 import { COLORS, COLLAPSED_H, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE, type NoteMeta, type MetaPatch } from './types.js'
 import './style.css'
 
@@ -46,11 +60,28 @@ function nextCascadePos(): { x: number; y: number } {
 const app = document.querySelector<HTMLDivElement>('#app')!
 app.innerHTML = `
   <div class="mgr">
-    <div class="mgr-head"><span class="logo">🗒️</span> 便签</div>
+    <div class="mgr-head">
+      <span class="logo">🗒️</span> 便签
+      <span class="hgrow"></span>
+      <span id="syncdot" class="syncdot" data-s="off" title="同步未开启"></span>
+      <button id="settings" class="iconbtn" title="同步设置">⚙</button>
+    </div>
     <input id="search" class="search" placeholder="搜索…" />
     <div class="mgr-list" id="list"></div>
     <button id="new" class="newbtn">＋ 新建桌面便签</button>
     <div class="mgr-foot" id="foot"></div>
+    <div id="syncpanel" class="syncpanel" hidden>
+      <div class="sp-title">同步设置</div>
+      <label class="sp-check"><input type="checkbox" id="sp-enabled" /> 开启同步</label>
+      <input id="sp-url" class="sp-input" placeholder="relay 地址（ws://127.0.0.1:8787 或 wss://…）" />
+      <input id="sp-token" class="sp-input" placeholder="relay token（可选）" />
+      <input id="sp-key" class="sp-input" type="password" placeholder="workspace 密钥（两台设备必须一致）" />
+      <div class="sp-actions">
+        <button id="sp-save" class="sp-save">保存并应用</button>
+        <button id="sp-close" class="sp-cancel">关闭</button>
+      </div>
+      <div class="sp-hint">两台设备填相同的 relay + workspace 密钥即可同步。改动对已打开的便签需重开生效。</div>
+    </div>
   </div>
 `
 const $ = <T extends HTMLElement>(s: string): T => app.querySelector<T>(s)!
@@ -72,12 +103,15 @@ function mergeMeta(id: string, patch: Partial<NoteMeta>): void {
   const m = find(id)
   if (!m) return
   let visibleChanged = false
+  let sharedChanged = false
   for (const k of Object.keys(patch)) {
     if (!MUTABLE.has(k)) continue // never let an event overwrite id/createdAt (P1-3)
     ;(m as unknown as Record<string, unknown>)[k] = (patch as unknown as Record<string, unknown>)[k]
     if (VISIBLE.has(k)) visibleChanged = true
+    if (k === 'title' || k === 'color' || k === 'updatedAt') sharedChanged = true
   }
   persist()
+  if (sharedChanged) pushToIndex(id, { title: m.title, color: m.color, updatedAt: m.updatedAt }) // sync shared meta
   if (visibleChanged) renderList() // skip a full DOM rebuild for pure geometry updates (P2-2)
 }
 
@@ -182,6 +216,7 @@ async function createSticky(seed?: (doc: Y.Doc) => void): Promise<void> {
     updatedAt: Date.now(),
   }
   manifest.push(m)
+  pushToIndex(id, sharedMetaPatch(m)) // sync shared metadata (no-op when sync is off)
   persist()
   renderList()
   await openSticky(m)
@@ -189,18 +224,21 @@ async function createSticky(seed?: (doc: Y.Doc) => void): Promise<void> {
 
 /** Delete a note for good (manifest + file + orphan blobs). No confirm — callers decide. */
 async function removeNote(id: string): Promise<void> {
+  tombstoneInIndex(id) // soft-delete in the synced index so the delete propagates (no-op when off)
   const w = await WebviewWindow.getByLabel(`sticky-${id}`)
   if (w) await w.destroy()
-  manifest = manifest.filter((m) => m.id !== id)
-  // A delete must be durable IMMEDIATELY, not on the 300ms persist() debounce. Save the
-  // manifest (note already removed) BEFORE unlinking the file, so a crash can at worst leave
-  // an invisible orphan file — never a ghost note that reappears empty on next launch.
+  // Durable removal BEFORE unlinking content: save the manifest WITHOUT the note first; only
+  // commit the in-memory removal + unlink the file if that write persisted (cross-model review
+  // P1-1 — a failed manifest write must never destroy the note's content file).
+  const next = manifest.filter((m) => m.id !== id)
   window.clearTimeout(saveTimer)
   try {
-    await saveManifest(manifest)
+    await saveManifest(next)
   } catch (e: unknown) {
-    console.error('[removeNote] manifest save failed:', e)
+    console.error('[removeNote] manifest save failed — keeping the note file:', e)
+    return
   }
+  manifest = next
   await deleteNoteFile(id)
   renderList()
   void gcBlobs() // reclaim image blobs no longer referenced by any note
@@ -248,6 +286,153 @@ async function gcBlobs(): Promise<void> {
   for (const id of await listBlobs()) {
     if (!referenced.has(id)) await deleteBlob(id)
   }
+}
+
+// ---------- sync (method A): a synced CRDT index doc bridged to the local manifest ----------
+// SHARED metadata (title/color/createdAt/updatedAt/deleted) lives in a synced Yjs index doc;
+// DEVICE-LOCAL view state (geometry/open/collapsed/onTop/translucent/fontPx) stays in the manifest.
+// Sync is purely ADDITIVE — when off, indexDoc is null and the app behaves exactly as before.
+let indexDoc: Y.Doc | null = null
+let indexHandle: DocHandle | null = null
+let indexUpdateListener: (() => void) | null = null
+let reconciling = false
+let reconcilePending = false
+let syncIndexSaveTimer = 0
+
+// NB: never writes `deleted` — only tombstoneNote() ever sets it (so seeding can't resurrect a
+// remotely-deleted note). Absent `deleted` defaults to live in indexDoc (cross-model review P0-1).
+function sharedMetaPatch(m: NoteMeta): { title: string; color: string; createdAt: number; updatedAt: number } {
+  return { title: m.title, color: m.color, createdAt: m.createdAt, updatedAt: m.updatedAt }
+}
+/** Push a note's SHARED metadata into the synced index (no-op when sync is off). */
+function pushToIndex(id: string, patch: Partial<{ title: string; color: string; createdAt: number; updatedAt: number }>): void {
+  if (indexDoc) upsertNoteMeta(indexDoc, id, patch)
+}
+function tombstoneInIndex(id: string): void {
+  if (indexDoc) tombstoneNote(indexDoc, id, Date.now())
+}
+
+function persistSyncIndex(): void {
+  window.clearTimeout(syncIndexSaveTimer)
+  syncIndexSaveTimer = window.setTimeout(() => {
+    if (indexDoc) {
+      void saveSyncIndex(syncIndexDocId(), Y.encodeStateAsUpdateV2(indexDoc)).catch((e: unknown) => console.error('[sync-index]', e))
+    }
+  }, 300)
+}
+
+/** index -> manifest reconciliation (idempotent; NEVER writes back to the index → no loop). */
+async function reconcileFromIndex(): Promise<void> {
+  if (!indexDoc) return
+  if (reconciling) {
+    reconcilePending = true
+    return
+  }
+  reconciling = true
+  try {
+    do {
+      reconcilePending = false
+      await reconcileOnce()
+    } while (reconcilePending)
+  } finally {
+    reconciling = false
+  }
+}
+async function reconcileOnce(): Promise<void> {
+  if (!indexDoc) return
+  let changed = false
+  // 1) remote tombstones -> remove locally (no index write-back)
+  for (const m of [...manifest]) {
+    if (readNoteMeta(indexDoc, m.id)?.deleted) {
+      await removeNoteLocal(m.id)
+      changed = true
+    }
+  }
+  // 2) live notes -> create the ones seen on another device + refresh shared fields
+  for (const { id, meta } of listLiveNotes(indexDoc)) {
+    const m = find(id)
+    if (!m) {
+      const pos = nextCascadePos()
+      manifest.push({
+        id,
+        title: meta.title || '新便签',
+        color: meta.color || 'butter',
+        x: pos.x,
+        y: pos.y,
+        w: DEFAULT_W,
+        h: DEFAULT_H,
+        open: false, // appears in the list; not auto-popped as a window
+        collapsed: false,
+        createdAt: meta.createdAt || Date.now(),
+        updatedAt: meta.updatedAt || Date.now(),
+      })
+      changed = true
+    } else if ((meta.updatedAt || 0) > m.updatedAt && (meta.title !== m.title || meta.color !== m.color)) {
+      // adopt the index's title+color TOGETHER only when it is strictly newer — never roll a local
+      // edit back to a stale remote tuple (cross-model review P1-2). Local-newer stays; mergeMeta /
+      // the seed loop already push local changes up to the index.
+      m.title = meta.title || m.title
+      m.color = meta.color || m.color
+      m.updatedAt = meta.updatedAt
+      changed = true
+    }
+  }
+  if (changed) {
+    persist()
+    renderList()
+  }
+}
+
+/** Remove a note locally WITHOUT tombstoning the index (applying a remote tombstone). */
+async function removeNoteLocal(id: string): Promise<void> {
+  const w = await WebviewWindow.getByLabel(`sticky-${id}`)
+  if (w) await w.destroy()
+  const next = manifest.filter((m) => m.id !== id)
+  window.clearTimeout(saveTimer)
+  try {
+    await saveManifest(next) // P1-1: keep the content file if this write fails (reconcile retries)
+  } catch (e: unknown) {
+    console.error('[removeNoteLocal] manifest save failed — keeping the note file:', e)
+    return
+  }
+  manifest = next
+  await deleteNoteFile(id)
+  void gcBlobs() // P2-1: reclaim the deleted note's orphan image blobs
+}
+
+/** Start (or restart) the synced index doc from the current config. */
+async function startIndexSync(cfg: SyncConfig | null): Promise<void> {
+  if (indexDoc && indexUpdateListener) indexDoc.off('update', indexUpdateListener) // P1-6: no leaked listener
+  indexUpdateListener = null
+  await indexHandle?.close()
+  indexHandle = null
+  indexDoc = null
+  if (!startSync(cfg)) return
+  const name = syncIndexDocId()
+  const persisted = await loadSyncIndex(name)
+  indexHandle = await openSyncedDoc(name) // NO initialState — apply persisted below so it PUBLISHES
+  if (!indexHandle) return
+  const dx = indexHandle.ydoc
+  indexDoc = dx
+  // P0-2: apply the persisted index AFTER open so it's published to the relay — this flushes any
+  // offline tombstones/edits that never reached the relay. (Constructor initialState applies
+  // silently, before the publish hook exists, and would never sync.)
+  if (persisted) {
+    try {
+      Y.applyUpdateV2(dx, persisted)
+    } catch (e: unknown) {
+      console.error('[sync-index load]', e)
+    }
+  }
+  // seed shared metadata for local notes (publishes; CRDT merges with the relay's replayed log)
+  for (const m of manifest) upsertNoteMeta(dx, m.id, sharedMetaPatch(m))
+  // P1-5: attach the update listener AFTER seeding, so the seed writes don't race a partial reconcile
+  indexUpdateListener = (): void => {
+    persistSyncIndex()
+    void reconcileFromIndex()
+  }
+  dx.on('update', indexUpdateListener)
+  await reconcileFromIndex()
 }
 
 // Apple Stickies「窗口」global ops (the native menu routes these here via the backend).
@@ -313,6 +498,55 @@ $('#search').addEventListener('input', (e) => {
   renderList()
 })
 
+// ---------- sync settings UI + status dot ----------
+const SYNC_TITLES: Record<SyncStatus, string> = {
+  off: '同步未开启',
+  connecting: '连接中…',
+  online: '已同步',
+  offline: '离线（重连中）',
+}
+onSyncStatus((s: SyncStatus) => {
+  const dot = $('#syncdot')
+  dot.dataset.s = s
+  dot.title = SYNC_TITLES[s] ?? s
+})
+$('#settings').addEventListener('click', () => {
+  const panel = $('#syncpanel')
+  if (!panel.hidden) {
+    panel.hidden = true
+    return
+  }
+  void loadSyncConfig().then((cfg) => {
+    ;($('#sp-enabled') as HTMLInputElement).checked = cfg?.enabled ?? false
+    ;($('#sp-url') as HTMLInputElement).value = cfg?.relayUrl ?? ''
+    ;($('#sp-token') as HTMLInputElement).value = cfg?.token ?? ''
+    ;($('#sp-key') as HTMLInputElement).value = cfg?.workspaceKey ?? ''
+    panel.hidden = false
+  })
+})
+$('#sp-close').addEventListener('click', () => {
+  $('#syncpanel').hidden = true
+})
+$('#sp-save').addEventListener('click', () => {
+  void (async () => {
+    const cfg: SyncConfig = {
+      enabled: ($('#sp-enabled') as HTMLInputElement).checked,
+      relayUrl: ($('#sp-url') as HTMLInputElement).value.trim(),
+      token: ($('#sp-token') as HTMLInputElement).value.trim(),
+      workspaceKey: ($('#sp-key') as HTMLInputElement).value,
+    }
+    try {
+      await saveSyncConfig(cfg)
+    } catch (e: unknown) {
+      console.error('[sync config save]', e)
+      await message('保存同步设置失败。', { title: '出错', kind: 'error' })
+      return
+    }
+    await startIndexSync(cfg)
+    $('#syncpanel').hidden = true
+  })()
+})
+
 // stickies report back over the Tauri event bus; tray + global shortcut create notes
 if (PERSISTENT) {
   void listen<MetaPatch>(EV_META, (e) => mergeMeta(e.payload.id, e.payload.patch))
@@ -339,14 +573,17 @@ if (PERSISTENT) {
 
 // ---------- boot ----------
 manifest = await loadManifest()
-if (manifest.length === 0 && PERSISTENT) {
+renderList()
+await Promise.all(manifest.filter((m) => m.open).map((m) => openSticky(m))) // concurrent (P1-7)
+void gcBlobs() // reclaim orphan blobs left by earlier deletes
+const bootCfg = await loadSyncConfig()
+await startIndexSync(bootCfg) // method A: reconcile pulls in remote notes BEFORE any welcome (P1-7)
+// seed a welcome note ONLY on a fresh, NON-synced install — a synced workspace's notes arrive via sync,
+// so auto-creating one here would propagate a spurious welcome to every device (cross-model review P1-7).
+if (manifest.length === 0 && PERSISTENT && !bootCfg?.enabled) {
   await createSticky((doc) => {
     appendParagraph(doc, '欢迎！这是一张桌面便签 🗒️')
     appendParagraph(doc, '拖顶栏移到桌面任意处 · 左上色块换色 · ✕ 收起 · 重开回原位')
     appendTaskItem(doc, '在「便签」窗口里新建更多', false)
   })
-} else {
-  renderList()
-  await Promise.all(manifest.filter((m) => m.open).map((m) => openSticky(m))) // concurrent (P1-7)
 }
-void gcBlobs() // reclaim orphan blobs left by earlier deletes

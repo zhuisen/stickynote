@@ -11,7 +11,7 @@ import Link from '@tiptap/extension-link'
 import TextStyle from '@tiptap/extension-text-style'
 import Color from '@tiptap/extension-color'
 import * as Y from 'yjs'
-import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob } from '@stickynote/core'
+import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob, type DocHandle } from '@stickynote/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 // mirrors @tauri-apps/api's (non-exported) ResizeDirection union
@@ -26,7 +26,8 @@ import { emit, listen } from '@tauri-apps/api/event'
 import { Menu } from '@tauri-apps/api/menu'
 import { ask, message } from '@tauri-apps/plugin-dialog'
 import { SnImage } from './snImage.js'
-import { loadNote, saveNote, putBlob, getBlob, flushAck, setWindowAlpha } from './store.js'
+import { loadNote, saveNote, putBlob, getBlob, flushAck, setWindowAlpha, loadSyncConfig } from './store.js'
+import { startSync, isSyncOn, openSyncedDoc, teardownSync } from './sync.js'
 import { COLORS, COLLAPSED_H, FONT_SIZES, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE } from './types.js'
 import './style.css'
 
@@ -75,7 +76,8 @@ const ShiftEnterReset = Extension.create({
 })
 
 const blobCache = new Map<string, Uint8Array>()
-const doc = createNoteDoc()
+let doc = createNoteDoc() // reassigned to the synced handle's ydoc in boot() when sync is on
+let syncHandle: DocHandle | null = null
 let editor: Editor | null = null
 let lastTitle = ''
 let collapsed = false
@@ -165,9 +167,15 @@ if (startCollapsed) {
 
 async function boot(): Promise<void> {
   const saved = await loadNote(noteId)
+  // sync (additive): if configured, bind the editor to a SYNCED doc; else local-only (unchanged).
+  startSync(await loadSyncConfig())
+  if (isSyncOn()) {
+    syncHandle = await openSyncedDoc(noteId)
+    if (syncHandle) doc = syncHandle.ydoc // editor binds to the synced doc below
+  }
   if (saved) {
     try {
-      Y.applyUpdate(doc, saved)
+      Y.applyUpdate(doc, saved) // seed from local cache; when synced this also pushes it to the relay
     } catch {
       /* corrupt note — open empty rather than refuse */
     }
@@ -293,6 +301,8 @@ async function boot(): Promise<void> {
       }
     }
     await emit(EV_CLOSED, { id: noteId }) // P0-B: await so destroy() can't drop the close event
+    await syncHandle?.close()
+    teardownSync() // close this window's relay connection
     await win.destroy()
   })
   // tray「退出」flush hook (P0-2/P0-A): persist this note, then ack the quit handshake
@@ -302,6 +312,8 @@ async function boot(): Promise<void> {
     } catch (err: unknown) {
       console.error('[quit save]', err)
     }
+    await syncHandle?.close() // P1-9: detach the doc's update sub before nulling the transport
+    teardownSync()
     await flushAck()
   })
 }

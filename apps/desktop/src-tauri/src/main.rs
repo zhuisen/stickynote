@@ -105,6 +105,42 @@ fn save_index(app: tauri::AppHandle, bytes: Vec<u8>) -> Result<(), String> {
     atomic_write(&data_dir(&app)?.join("index.bin"), &bytes)
 }
 
+// synced shared-metadata index (CRDT Yjs bytes), separate from the device-local JSON manifest.
+// PARTITIONED by a workspace-derived `name` so switching the workspace key never loads another
+// workspace's index as initial state (cross-model review P0-3).
+fn sync_index_path(app: &tauri::AppHandle, name: &str) -> Result<PathBuf, String> {
+    let n: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(80)
+        .collect();
+    if n.is_empty() {
+        return Err("invalid sync index name".to_string());
+    }
+    Ok(data_dir(app)?.join(format!("sync-index-{n}.bin")))
+}
+
+#[tauri::command]
+fn load_sync_index(app: tauri::AppHandle, name: String) -> Result<Option<Vec<u8>>, String> {
+    read_opt(&sync_index_path(&app, &name)?)
+}
+
+#[tauri::command]
+fn save_sync_index(app: tauri::AppHandle, name: String, bytes: Vec<u8>) -> Result<(), String> {
+    atomic_write(&sync_index_path(&app, &name)?, &bytes)
+}
+
+// sync config (relay url + token + workspace key + enabled), JSON
+#[tauri::command]
+fn load_sync_config(app: tauri::AppHandle) -> Result<Option<Vec<u8>>, String> {
+    read_opt(&data_dir(&app)?.join("sync.json"))
+}
+
+#[tauri::command]
+fn save_sync_config(app: tauri::AppHandle, bytes: Vec<u8>) -> Result<(), String> {
+    atomic_write(&data_dir(&app)?.join("sync.json"), &bytes)
+}
+
 #[tauri::command]
 fn load_note(app: tauri::AppHandle, id: String) -> Result<Option<Vec<u8>>, String> {
     read_opt(&data_dir(&app)?.join("notes").join(format!("{}.bin", safe(&id)?)))
@@ -566,6 +602,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             load_index,
             save_index,
+            load_sync_index,
+            save_sync_index,
+            load_sync_config,
+            save_sync_config,
             load_note,
             save_note,
             delete_note_file,

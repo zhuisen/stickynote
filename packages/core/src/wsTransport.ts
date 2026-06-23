@@ -44,6 +44,8 @@ interface Room {
   outbox: Uint8Array[] // frames published while offline, flushed on (re)connect
 }
 
+export type WsStatus = 'connecting' | 'online' | 'offline'
+
 export interface WsTransportOpts {
   /** relay base URL, e.g. wss://relay.example or ws://127.0.0.1:8787 */
   url: string
@@ -53,6 +55,8 @@ export interface WsTransportOpts {
   WebSocketImpl?: WebSocketCtor
   /** reconnect backoff in ms (default 1000) */
   reconnectMs?: number
+  /** connection status callback (for a UI indicator) */
+  onStatus?: (s: WsStatus) => void
 }
 
 export class WebSocketTransport implements SyncTransport {
@@ -75,9 +79,11 @@ export class WebSocketTransport implements SyncTransport {
 
   private connect(): void {
     if (this.closed) return
+    this.opts.onStatus?.('connecting')
     const ws = new this.WS(this.endpoint())
     this.ws = ws
     ws.onopen = (): void => {
+      this.opts.onStatus?.('online')
       for (const [doc, room] of this.rooms) {
         this.send({ t: 'sub', doc })
         for (const f of room.outbox) this.send({ t: 'frame', doc, b64: b64encode(f) })
@@ -108,7 +114,10 @@ export class WebSocketTransport implements SyncTransport {
     }
     ws.onclose = (): void => {
       this.ws = null
-      if (!this.closed) setTimeout(() => this.connect(), this.reconnectMs)
+      if (!this.closed) {
+        this.opts.onStatus?.('offline')
+        setTimeout(() => this.connect(), this.reconnectMs)
+      }
     }
     ws.onerror = (): void => {
       /* an onclose follows; reconnect handled there */
