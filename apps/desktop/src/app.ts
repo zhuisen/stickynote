@@ -19,7 +19,18 @@ import { ask, message } from '@tauri-apps/plugin-dialog'
 import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck } from './store.js'
 import { loadSyncIndex, saveSyncIndex, loadSyncConfig, saveSyncConfig, type SyncConfig } from './store.js'
 import { PERSISTENT } from './store.js'
-import { startSync, isSyncOn, openSyncedDoc, syncIndexDocId, onSyncStatus, type SyncStatus } from './sync.js'
+import {
+  startSync,
+  openSyncedDoc,
+  syncIndexDocId,
+  onSyncStatus,
+  encodePairingCode,
+  decodePairingCode,
+  randomWorkspaceKey,
+  isRandomWorkspaceKey,
+  isValidRelayUrl,
+  type SyncStatus,
+} from './sync.js'
 import { COLORS, COLLAPSED_H, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE, type NoteMeta, type MetaPatch } from './types.js'
 import './style.css'
 
@@ -71,16 +82,16 @@ app.innerHTML = `
     <button id="new" class="newbtn">＋ 新建桌面便签</button>
     <div class="mgr-foot" id="foot"></div>
     <div id="syncpanel" class="syncpanel" hidden>
-      <div class="sp-title">同步设置</div>
-      <label class="sp-check"><input type="checkbox" id="sp-enabled" /> 开启同步</label>
+      <div class="sp-title">同步设置 <button id="sp-close" class="sp-x" title="关闭">×</button></div>
       <input id="sp-url" class="sp-input" placeholder="relay 地址（ws://127.0.0.1:8787 或 wss://…）" />
-      <input id="sp-token" class="sp-input" placeholder="relay token（可选）" />
-      <input id="sp-key" class="sp-input" type="password" placeholder="workspace 密钥（两台设备必须一致）" />
+      <button id="sp-gen" class="sp-save">📋 生成匹配码（复制到剪贴板）</button>
+      <div class="sp-or">—— 或 ——</div>
+      <input id="sp-code" class="sp-input" placeholder="粘贴对方的匹配码（sn1:…）" />
+      <button id="sp-paste" class="sp-save">粘贴并同步</button>
       <div class="sp-actions">
-        <button id="sp-save" class="sp-save">保存并应用</button>
-        <button id="sp-close" class="sp-cancel">关闭</button>
+        <button id="sp-off" class="sp-cancel">关闭同步</button>
       </div>
-      <div class="sp-hint">两台设备填相同的 relay + workspace 密钥即可同步。改动对已打开的便签需重开生效。</div>
+      <div class="sp-hint" id="sp-hint">一台点「生成匹配码」复制，另一台粘贴进来即可同步。改动对已打开的便签需重开生效。</div>
     </div>
   </div>
 `
@@ -510,6 +521,25 @@ onSyncStatus((s: SyncStatus) => {
   dot.dataset.s = s
   dot.title = SYNC_TITLES[s] ?? s
 })
+const DEFAULT_RELAY = 'ws://127.0.0.1:8787'
+function spHint(t: string): void {
+  $('#sp-hint').textContent = t
+}
+async function applySyncConfig(cfg: SyncConfig): Promise<boolean> {
+  if (cfg.enabled && !isValidRelayUrl(cfg.relayUrl)) {
+    spHint('❌ relay 地址必须以 ws:// 或 wss:// 开头') // validate BEFORE persisting (review P1-c)
+    return false
+  }
+  try {
+    await saveSyncConfig(cfg)
+  } catch (e: unknown) {
+    console.error('[sync config save]', e)
+    spHint('保存失败')
+    return false
+  }
+  await startIndexSync(cfg.enabled ? cfg : null)
+  return true
+}
 $('#settings').addEventListener('click', () => {
   const panel = $('#syncpanel')
   if (!panel.hidden) {
@@ -517,33 +547,52 @@ $('#settings').addEventListener('click', () => {
     return
   }
   void loadSyncConfig().then((cfg) => {
-    ;($('#sp-enabled') as HTMLInputElement).checked = cfg?.enabled ?? false
-    ;($('#sp-url') as HTMLInputElement).value = cfg?.relayUrl ?? ''
-    ;($('#sp-token') as HTMLInputElement).value = cfg?.token ?? ''
-    ;($('#sp-key') as HTMLInputElement).value = cfg?.workspaceKey ?? ''
+    ;($('#sp-url') as HTMLInputElement).value = cfg?.relayUrl || DEFAULT_RELAY
+    ;($('#sp-code') as HTMLInputElement).value = ''
+    spHint(cfg?.enabled ? '同步已开启。点「生成匹配码」可复制给另一台。' : '一台点「生成匹配码」复制，另一台粘贴进来即可同步。')
     panel.hidden = false
   })
 })
 $('#sp-close').addEventListener('click', () => {
   $('#syncpanel').hidden = true
 })
-$('#sp-save').addEventListener('click', () => {
+// device A: reuse the existing workspace key (or mint a strong random one), enable sync, copy the code
+$('#sp-gen').addEventListener('click', () => {
   void (async () => {
-    const cfg: SyncConfig = {
-      enabled: ($('#sp-enabled') as HTMLInputElement).checked,
-      relayUrl: ($('#sp-url') as HTMLInputElement).value.trim(),
-      token: ($('#sp-token') as HTMLInputElement).value.trim(),
-      workspaceKey: ($('#sp-key') as HTMLInputElement).value,
-    }
+    const relayUrl = ($('#sp-url') as HTMLInputElement).value.trim() || DEFAULT_RELAY
+    const cur = await loadSyncConfig()
+    // reuse the existing key ONLY if it's a random key — never re-propagate an old weak passphrase (P2-b)
+    const workspaceKey = cur?.workspaceKey && isRandomWorkspaceKey(cur.workspaceKey) ? cur.workspaceKey : randomWorkspaceKey()
+    const token = cur?.token ?? ''
+    if (!(await applySyncConfig({ enabled: true, relayUrl, token, workspaceKey }))) return
+    const code = encodePairingCode({ r: relayUrl, t: token, k: workspaceKey })
     try {
-      await saveSyncConfig(cfg)
-    } catch (e: unknown) {
-      console.error('[sync config save]', e)
-      await message('保存同步设置失败。', { title: '出错', kind: 'error' })
+      await navigator.clipboard.writeText(code)
+      spHint('✅ 匹配码已复制 — 到另一台「粘贴并同步」')
+    } catch {
+      spHint(`匹配码（手动复制）：${code}`)
+    }
+  })()
+})
+// device B: paste the code → adopt the same relay + workspace key → sync
+$('#sp-paste').addEventListener('click', () => {
+  void (async () => {
+    const p = decodePairingCode(($('#sp-code') as HTMLInputElement).value)
+    if (!p) {
+      spHint('❌ 匹配码无效，请确认完整粘贴（sn1:… 开头）')
       return
     }
-    await startIndexSync(cfg)
-    $('#syncpanel').hidden = true
+    if (!(await applySyncConfig({ enabled: true, relayUrl: p.r, token: p.t, workspaceKey: p.k }))) return
+    ;($('#sp-url') as HTMLInputElement).value = p.r
+    spHint('✅ 已加入对方的工作区，正在同步')
+  })()
+})
+$('#sp-off').addEventListener('click', () => {
+  void (async () => {
+    const cur = await loadSyncConfig()
+    if (await applySyncConfig({ enabled: false, relayUrl: cur?.relayUrl ?? '', token: cur?.token ?? '', workspaceKey: cur?.workspaceKey ?? '' })) {
+      spHint('同步已关闭。')
+    }
   })()
 })
 

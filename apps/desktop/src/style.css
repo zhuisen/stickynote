@@ -46,6 +46,9 @@ body:not(.sticky) { background: var(--bg); color: var(--fg); overflow: hidden; }
 .sp-save { flex: 1; border: none; background: #0a84ff; color: #fff; border-radius: 8px; padding: 7px; font-size: 12.5px; cursor: pointer; }
 .sp-cancel { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 8px; padding: 7px 12px; font-size: 12.5px; cursor: pointer; }
 .sp-hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+.sp-or { text-align: center; font-size: 11px; color: var(--muted); margin: 1px 0; }
+.sp-x { float: right; border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 4px; }
+.sp-x:hover { color: var(--fg); }
 .mgr-head .logo { margin-right: 4px; }
 .search {
   border: 1px solid var(--line); background: var(--card); color: var(--fg);

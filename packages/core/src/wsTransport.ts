@@ -65,7 +65,9 @@ export class WebSocketTransport implements SyncTransport {
   private closed = false
   private readonly WS: WebSocketCtor
   private readonly reconnectMs: number
-  private readonly blobReq = new Map<string, (v: Uint8Array | null) => void>()
+  // multiple getBlob(sameId) in flight all get resolved together; never overwrite/lose a waiter
+  private readonly blobReq = new Map<string, Array<(v: Uint8Array | null) => void>>()
+  private readonly blobOutbox: Array<{ blobId: string; b64: string }> = [] // putBlob buffered while offline
 
   constructor(private readonly opts: WsTransportOpts) {
     this.WS = opts.WebSocketImpl ?? (globalThis as unknown as { WebSocket: WebSocketCtor }).WebSocket
@@ -89,6 +91,9 @@ export class WebSocketTransport implements SyncTransport {
         for (const f of room.outbox) this.send({ t: 'frame', doc, b64: b64encode(f) })
         room.outbox.length = 0
       }
+      for (const b of this.blobOutbox) this.send({ t: 'putBlob', blobId: b.blobId, b64: b.b64 }) // flush offline blobs
+      this.blobOutbox.length = 0
+      for (const id of this.blobReq.keys()) this.send({ t: 'getBlob', blobId: id }) // re-request after a reconnect
     }
     ws.onmessage = (ev): void => {
       const raw = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer)
@@ -105,15 +110,13 @@ export class WebSocketTransport implements SyncTransport {
           for (const s of room.subs) s(f)
         }
       } else if (msg.t === 'blob' && msg.blobId) {
-        const resolve = this.blobReq.get(msg.blobId)
-        if (resolve) {
-          this.blobReq.delete(msg.blobId)
-          resolve(msg.b64 ? b64decode(msg.b64) : null)
-        }
+        this.resolveBlob(msg.blobId, msg.b64 ? b64decode(msg.b64) : null)
       }
     }
     ws.onclose = (): void => {
       this.ws = null
+      // do NOT null pending getBlobs on a TRANSIENT close — they are re-requested in onopen, and
+      // each has its own 10s timeout backstop. Only a permanent close() drains them (review P1-b).
       if (!this.closed) {
         this.opts.onStatus?.('offline')
         setTimeout(() => this.connect(), this.reconnectMs)
@@ -157,16 +160,27 @@ export class WebSocketTransport implements SyncTransport {
     if (!this.send({ t: 'frame', doc: docId, b64: b64encode(frame) })) room.outbox.push(frame) // buffer if offline
   }
 
+  private resolveBlob(blobId: string, value: Uint8Array | null): void {
+    const waiters = this.blobReq.get(blobId)
+    if (!waiters) return
+    this.blobReq.delete(blobId)
+    for (const w of waiters) w(value)
+  }
+  private drainBlobReq(): void {
+    for (const id of [...this.blobReq.keys()]) this.resolveBlob(id, null)
+  }
+
   async putBlob(blobId: string, ciphertext: Uint8Array): Promise<void> {
-    this.send({ t: 'putBlob', blobId, b64: b64encode(ciphertext) })
+    const b64 = b64encode(ciphertext)
+    if (!this.send({ t: 'putBlob', blobId, b64 })) this.blobOutbox.push({ blobId, b64 }) // buffer if offline
   }
   getBlob(blobId: string): Promise<Uint8Array | null> {
     return new Promise((resolve) => {
-      this.blobReq.set(blobId, resolve)
-      if (!this.send({ t: 'getBlob', blobId })) {
-        this.blobReq.delete(blobId)
-        resolve(null)
-      }
+      const waiters = this.blobReq.get(blobId) ?? []
+      waiters.push(resolve)
+      this.blobReq.set(blobId, waiters)
+      setTimeout(() => this.resolveBlob(blobId, null), 10000) // never hang (no-op if already resolved)
+      if (!this.send({ t: 'getBlob', blobId })) this.resolveBlob(blobId, null)
     })
   }
   async hasBlob(blobId: string): Promise<boolean> {
@@ -175,6 +189,7 @@ export class WebSocketTransport implements SyncTransport {
 
   close(): void {
     this.closed = true
+    this.drainBlobReq()
     this.ws?.close()
     this.ws = null
   }

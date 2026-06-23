@@ -11,7 +11,7 @@ import Link from '@tiptap/extension-link'
 import TextStyle from '@tiptap/extension-text-style'
 import Color from '@tiptap/extension-color'
 import * as Y from 'yjs'
-import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob, type DocHandle } from '@stickynote/core'
+import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob, verifyBlobId, type DocHandle } from '@stickynote/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 // mirrors @tauri-apps/api's (non-exported) ResizeDirection union
@@ -27,7 +27,7 @@ import { Menu } from '@tauri-apps/api/menu'
 import { ask, message } from '@tauri-apps/plugin-dialog'
 import { SnImage } from './snImage.js'
 import { loadNote, saveNote, putBlob, getBlob, flushAck, setWindowAlpha, loadSyncConfig } from './store.js'
-import { startSync, isSyncOn, openSyncedDoc, teardownSync } from './sync.js'
+import { startSync, isSyncOn, openSyncedDoc, teardownSync, syncPutBlob, syncGetBlob } from './sync.js'
 import { COLORS, COLLAPSED_H, FONT_SIZES, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE } from './types.js'
 import './style.css'
 
@@ -182,7 +182,10 @@ async function boot(): Promise<void> {
   }
   for (const ref of collectBlobRefs(doc)) {
     const ct = await getBlob(ref.blobId)
-    if (ct) blobCache.set(ref.blobId, ct)
+    if (ct && verifyBlobId(ref.blobId, ct)) {
+      blobCache.set(ref.blobId, ct)
+      void syncPutBlob(ref.blobId, ct).catch(() => {}) // backfill local images to the relay (P1-a; no-op when off)
+    }
   }
   editor = new Editor({
     element: $('#edit'),
@@ -199,7 +202,7 @@ async function boot(): Promise<void> {
       ShiftEnterReset,
       Placeholder.configure({ placeholder: '写点什么…' }),
       Collaboration.configure({ document: doc, field: 'body' }),
-      SnImage.configure({ getCiphertext: (id) => blobCache.get(id) }),
+      SnImage.configure({ getCiphertext: (id) => blobCache.get(id), resolveCiphertext }),
     ],
     autofocus: 'end',
     editorProps: {
@@ -459,6 +462,25 @@ async function setFoldState(target: boolean): Promise<void> {
   if (target !== collapsed) await toggleCollapse()
 }
 
+/** Resolve an image's ciphertext: in-memory cache -> local disk -> relay (other device's upload). */
+async function resolveCiphertext(blobId: string): Promise<Uint8Array | undefined> {
+  const cached = blobCache.get(blobId)
+  if (cached) return cached
+  const local = await getBlob(blobId)
+  if (local && verifyBlobId(blobId, local)) {
+    // verify local too — a corrupt/truncated local file must not shadow the correct relay copy (P2-a)
+    blobCache.set(blobId, local)
+    return local
+  }
+  const remote = await syncGetBlob(blobId)
+  if (remote && verifyBlobId(blobId, remote)) {
+    blobCache.set(blobId, remote)
+    void putBlob(blobId, remote).catch((e: unknown) => console.error('[blob cache]', e)) // cache locally for next time
+    return remote
+  }
+  return undefined
+}
+
 async function insertImage(bytes: Uint8Array, mime: string, name: string): Promise<void> {
   if (!editor) return
   const env = encryptBlob(bytes)
@@ -469,6 +491,7 @@ async function insertImage(bytes: Uint8Array, mime: string, name: string): Promi
     blobCache.delete(env.blobId)
     return
   }
+  void syncPutBlob(env.blobId, env.ciphertext).catch((e: unknown) => console.error('[blob upload]', e)) // relay (cross-device)
   editor
     .chain()
     .focus()
