@@ -17,7 +17,8 @@ Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Appl
 **Notes & windows (Apple-Stickies parity)**
 - One borderless always-on-top window per note · 8 bright Apple-style colors (auto-cycle on new note)
 - Fold to a single strip (persisted) · resize from edges/corners · cascade placement near screen center
-- Float on top ⌥⌘F · Translucent ⌥⌘T · Collapse/Expand all · Bring all to front · Hide all ⌘H / Show all ⌘S
+- Float on top ⌥⌘F · Translucent ⌥⌘T · Adjustable opacity (5 levels) · Collapse/Expand all · Bring all to front
+- **Global fade**: macOS `⌥⌘0` / Windows `Alt+H` to fade all notes; press again / `Alt+S` to restore (works from any app)
 - New note ⌘N (also global ⌘⇧N) · Delete ⌘W (empty = instant, has content = confirm)
 - Tray icon (new / list / quit) · native macOS menu bar (文件 / 编辑 / 格式 / 颜色 / 窗口)
 

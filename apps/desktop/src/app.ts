@@ -14,9 +14,9 @@ import {
 } from '@stickynote/core'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen, emit } from '@tauri-apps/api/event'
-import { register } from '@tauri-apps/plugin-global-shortcut'
+// global shortcuts (⌥⌘0, ⌘⇧N) are now registered in RUST — immune to JS HMR/reload
 import { ask, message } from '@tauri-apps/plugin-dialog'
-import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck } from './store.js'
+import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck, dbg } from './store.js'
 import { loadSyncIndex, saveSyncIndex, loadSyncConfig, saveSyncConfig, type SyncConfig } from './store.js'
 import { PERSISTENT } from './store.js'
 import {
@@ -45,6 +45,7 @@ const DEFAULT_W = 260
 const DEFAULT_H = 260
 let manifest: NoteMeta[] = []
 let query = ''
+let allHidden = false // are all sticky windows currently faded (global ⌥⌘0 toggle)
 
 // New notes appear in the CENTER region (easy to spot), but each is offset so they don't
 // stack invisibly into one: a short diagonal cascade CENTERED on the screen, wrapping every
@@ -108,7 +109,7 @@ function persist(): void {
 function find(id: string): NoteMeta | undefined {
   return manifest.find((m) => m.id === id)
 }
-const MUTABLE: ReadonlySet<string> = new Set(['title', 'color', 'x', 'y', 'w', 'h', 'open', 'collapsed', 'onTop', 'translucent', 'fontPx', 'updatedAt'])
+const MUTABLE: ReadonlySet<string> = new Set(['title', 'color', 'x', 'y', 'w', 'h', 'open', 'collapsed', 'onTop', 'translucent', 'alpha', 'fontPx', 'updatedAt'])
 const VISIBLE: ReadonlySet<string> = new Set(['title', 'color', 'open'])
 function mergeMeta(id: string, patch: Partial<NoteMeta>): void {
   const m = find(id)
@@ -170,8 +171,8 @@ async function openSticky(m: NoteMeta): Promise<void> {
     ? `&collapsed=1&eh=${m.h || DEFAULT_H}&t=${encodeURIComponent(m.title || '便签')}`
     : ''
   const top = m.onTop === false ? '0' : '1'
-  const tl = m.translucent ? '1' : '0'
-  const url = `sticky.html?note=${m.id}&color=${m.color}&fp=${m.fontPx || DEFAULT_FONT}&top=${top}&tl=${tl}${foldParams}`
+  const alpha = m.alpha ?? (m.translucent ? 0.78 : 1) // back-compat: legacy `translucent` -> 0.78
+  const url = `sticky.html?note=${m.id}&color=${m.color}&fp=${m.fontPx || DEFAULT_FONT}&top=${top}&al=${alpha}${foldParams}`
   const opts = {
     url,
     width: m.w || DEFAULT_W,
@@ -451,8 +452,6 @@ function handleManagerWin(op: string): void {
   if (op === 'collapseall') void emit('sticky:setfold', { collapsed: true })
   else if (op === 'expandall') void emit('sticky:setfold', { collapsed: false })
   else if (op === 'fronts') void bringAllToFront()
-  else if (op === 'hideall') void hideAll()
-  else if (op === 'showall') void showAll()
 }
 async function bringAllToFront(): Promise<void> {
   for (const m of manifest.filter((x) => x.open)) {
@@ -465,10 +464,14 @@ async function bringAllToFront(): Promise<void> {
 }
 // ⌘H: clear the desktop — hide every sticky window (kept alive, restored by ⌘S, reshown on relaunch)
 async function hideAll(): Promise<void> {
-  for (const m of manifest.filter((x) => x.open)) {
+  const open = manifest.filter((x) => x.open)
+  void dbg(`hideAll() called — ${open.length} open notes`)
+  for (const m of open) {
     const w = await WebviewWindow.getByLabel(`sticky-${m.id}`)
     if (w) await w.hide()
+    else void dbg(`  no window for ${m.id.slice(0, 8)}`)
   }
+  allHidden = true
 }
 // ⌘S: show every open note again (re-create any whose window was lost)
 async function showAll(): Promise<void> {
@@ -477,6 +480,7 @@ async function showAll(): Promise<void> {
     if (w) await w.show()
     else await openSticky(m)
   }
+  allHidden = false
 }
 
 // ---------- events ----------
@@ -612,11 +616,17 @@ if (PERSISTENT) {
     }
     await flushAck() // P0-A: ack so the backend handshake can exit
   })
-  register('CommandOrControl+Shift+N', (e) => {
-    if (e.state === 'Pressed') void createSticky()
-  }).catch((err) => {
-    // eslint-disable-next-line no-console
-    console.error('[shortcut] register failed:', err)
+  // Global shortcuts registered in RUST → emit tray:fade / tray:show / tray:new → handled here.
+  // macOS: ⌥⌘0 toggles; Windows: Alt+H hides (fade), Alt+S shows (unfade).
+  void listen('tray:fade', () => {
+    if (allHidden) void emit('sticky:fade', { alpha: -1 }) // macOS toggle: already hidden → restore
+    else void emit('sticky:fade', { alpha: 0.08 })
+    allHidden = !allHidden
+  })
+  void listen('tray:show', () => {
+    if (!allHidden) return
+    void emit('sticky:fade', { alpha: -1 }) // Windows Alt+S: restore
+    allHidden = false
   })
 }
 

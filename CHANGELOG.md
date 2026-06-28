@@ -2,6 +2,20 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [0.3.0] — 2026-06-28
+
+### New
+- **Global fade shortcut** — macOS `⌥⌘0` / Windows `Alt+H` to fade all notes to near-invisible; press again (macOS) or `Alt+S` (Windows) to restore. Registered in Rust — immune to JS HMR.
+- **Adjustable transparency** — per-note opacity submenu (不透明 / 85% / 70% / 55% / 40%) under 窗口 → 透明度.
+- **Better resize** — all four corners + wider edge hit-zones (12–22px) so the borderless window is easy to grab from any direction; two top corners added (NW/NE).
+
+### Improved
+- Global shortcuts (`⌥⌘0`, `⌘⇧N`) moved from JS `register()` to **Rust-side** `global_shortcut().register()` — no longer silently lost on Vite HMR or when a stale release instance steals the registration.
+- Removed ⌘H/⌘S menu items (replaced by the global fade shortcut which works from any app).
+
+### Fixed
+- Stale release `.app` instance could steal global shortcuts from `tauri dev`, leaving the dev build unresponsive to hotkeys.
+
 ## [0.2.0] — 2026-06-23 (sync — testing / pre-release)
 
 ### New

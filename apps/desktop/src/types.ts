@@ -15,8 +15,10 @@ export interface NoteMeta {
   collapsed: boolean
   /** floats above other windows (Apple Stickies「浮动在最前面」); per-note, toggled via ⌥⌘F. default true */
   onTop?: boolean
-  /** semi-transparent window (Apple Stickies「半透明」); per-note, toggled via ⌥⌘T. default false */
+  /** semi-transparent window (Apple Stickies「半透明」); per-note, toggled via ⌥⌘T. default false. LEGACY — superseded by `alpha`. */
   translucent?: boolean
+  /** window opacity 0.2…1 (1 = opaque). Adjustable via the 透明度 submenu; ⌥⌘T toggles opaque↔translucent. */
+  alpha?: number
   /** base font size (px) for this note's body, adjustable via ⌘+/⌘- (Apple Stickies 调大/调小) */
   fontPx?: number
   createdAt: number

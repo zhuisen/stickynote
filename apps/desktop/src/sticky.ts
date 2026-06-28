@@ -49,8 +49,12 @@ const startExpandedH = Number(params.get('eh')) || 0
 const startTitle = params.get('t') ?? '' // manager's manifest title — shown on the strip instantly
 const startFontPx = Number(params.get('fp')) || DEFAULT_FONT
 const startOnTop = params.get('top') !== '0' // default float-on-top
-const startTranslucent = params.get('tl') === '1'
-const TRANSLUCENT_ALPHA = 0.78 // translucent enough to see through, opaque enough to read
+const startAlpha = ((): number => {
+  const a = Number(params.get('al'))
+  if (a > 0 && a <= 1) return a
+  return params.get('tl') === '1' ? 0.78 : 1 // back-compat with the old boolean `tl` param
+})()
+const DEFAULT_TRANSLUCENT = 0.78 // ⌥⌘T toggles opaque ↔ this level
 
 // readable text (foreground) colors for the 文字颜色 menu — darker than the pastel note bgs
 const TEXT_COLORS: Record<string, string> = {
@@ -84,7 +88,7 @@ let collapsed = false
 let expandedH = 0
 let suppressGeom = false
 let onTop = startOnTop
-let translucent = startTranslucent
+let alpha = startAlpha
 
 const root = document.querySelector<HTMLDivElement>('#sticky')!
 root.innerHTML = `
@@ -110,6 +114,8 @@ root.innerHTML = `
   <div class="rz rz-w" data-dir="West"></div>
   <div class="rz rz-e" data-dir="East"></div>
   <div class="rz rz-s" data-dir="South"></div>
+  <div class="rz rz-nw" data-dir="NorthWest"></div>
+  <div class="rz rz-ne" data-dir="NorthEast"></div>
   <div class="rz rz-sw" data-dir="SouthWest"></div>
   <div class="rz rz-se" data-dir="SouthEast"></div>
   <input type="file" id="filepick" accept="image/*" hidden />
@@ -147,7 +153,7 @@ $('#pop').innerHTML = COLORS.map(
 ).join('')
 applyColor(color)
 applyFont(startFontPx) // restore this note's saved font size
-if (startTranslucent) void setWindowAlpha(TRANSLUCENT_ALPHA) // restore 半透明
+if (startAlpha < 1) void setWindowAlpha(startAlpha) // restore this note's saved opacity
 
 /** Set the folded-strip title; center it if it fits, else left-align + end-ellipsis (readable start). */
 function setFoldTitle(text: string): void {
@@ -253,11 +259,17 @@ async function boot(): Promise<void> {
   // 浮动在最前面 ⌥⌘F / 半透明 ⌥⌘T (focused note only)
   void listen<MenuCmd>('menu:win', (e) => {
     if (e.payload.target !== myLabel) return
-    if (e.payload.arg === 'ontop') void toggleOnTop()
-    else if (e.payload.arg === 'translucent') void toggleTranslucent()
+    const arg = e.payload.arg
+    if (arg === 'ontop') void toggleOnTop()
+    else if (arg === 'translucent') void toggleTranslucent()
+    else if (arg.startsWith('alpha:')) void setAlpha(Number(arg.slice('alpha:'.length)))
   })
   // 全部折叠 / 全部展开 — broadcast from the manager to every sticky
   void listen<{ collapsed: boolean }>('sticky:setfold', (ev) => void setFoldState(ev.payload.collapsed))
+  // ⌥⌘0 fade / ⌥⌘G peek — alpha=-1 means "restore this note's own alpha"; >0 means "set all to this"
+  void listen<{ alpha: number }>('sticky:fade', (ev) => {
+    void setWindowAlpha(ev.payload.alpha < 0 ? alpha : ev.payload.alpha)
+  })
 
   const sf = await win.scaleFactor()
   const reportGeom = debounce(async () => {
@@ -450,11 +462,18 @@ async function toggleOnTop(): Promise<void> {
   void emit(EV_META, { id: noteId, patch: { onTop } })
 }
 
-/** 半透明 toggle — flip this note's window opacity (NSWindow.alphaValue) and persist it. */
+/** 半透明 toggle (⌥⌘T) — opaque ↔ default translucent level. */
 async function toggleTranslucent(): Promise<void> {
-  translucent = !translucent
-  await setWindowAlpha(translucent ? TRANSLUCENT_ALPHA : 1)
-  void emit(EV_META, { id: noteId, patch: { translucent } })
+  alpha = alpha < 1 ? 1 : DEFAULT_TRANSLUCENT
+  await setWindowAlpha(alpha)
+  void emit(EV_META, { id: noteId, patch: { alpha } })
+}
+/** 透明度 — set a specific opacity level (clamped 0.2…1) and persist it. */
+async function setAlpha(a: number): Promise<void> {
+  if (!Number.isFinite(a)) return
+  alpha = Math.max(0.2, Math.min(1, a))
+  await setWindowAlpha(alpha)
+  void emit(EV_META, { id: noteId, patch: { alpha } })
 }
 
 /** Fold/unfold to a target state (drives 全部折叠 / 全部展开); no-op if already there. */

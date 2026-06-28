@@ -208,6 +208,12 @@ fn delete_blob(app: tauri::AppHandle, blob_id: String) -> Result<(), String> {
     }
 }
 
+/// TEMP debug: webview -> stderr (dev log).
+#[tauri::command]
+fn dbg(msg: String) {
+    eprintln!("[DBG] {msg}");
+}
+
 static QUIT_ACKS: AtomicU64 = AtomicU64::new(0);
 
 /// A window calls this after flushing during the tray-quit handshake (P0-A).
@@ -300,7 +306,26 @@ fn set_window_alpha(window: tauri::WebviewWindow, alpha: f64) -> Result<(), Stri
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state != tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        return;
+                    }
+                    let s = format!("{shortcut:?}");
+                    eprintln!("[global-shortcut] {s} fired");
+                    if s.contains("Digit0") || s.contains("KeyH") {
+                        // macOS ⌥⌘0 or Windows Alt+H → fade/hide
+                        let _ = app.emit("tray:fade", ());
+                    } else if s.contains("KeyS") {
+                        // Windows Alt+S → show (unfade)
+                        let _ = app.emit("tray:show", ());
+                    } else if s.contains("KeyN") {
+                        let _ = app.emit("tray:new", ());
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         // native menu bar events (格式/颜色/新建) -> focused sticky editor. The tray menu has
         // its own handler; ids are disjoint ("fmt:"/"color:"/"note:" here vs new/show/quit there).
@@ -315,8 +340,8 @@ fn main() {
             } else if id == "note:delete" {
                 emit_to_focused(app, "menu:delete", "");
             } else if let Some(op) = id.strip_prefix("win:") {
-                // 浮动在最前面 / 半透明 are per-note (focused window); the rest are global -> manager
-                if op == "ontop" || op == "translucent" {
+                // 浮动在最前面 / 半透明 / 透明度 are per-note (focused window); the rest are global -> manager
+                if op == "ontop" || op == "translucent" || op.starts_with("alpha:") {
                     emit_to_focused(app, "menu:win", op);
                 } else {
                     let _ = app.emit("manager:win", op.to_string());
@@ -385,6 +410,26 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+
+            // ⌥⌘0 GLOBAL toggle: registered in RUST so it survives JS HMR/reload. The handler
+            // is on the plugin Builder above; here we just register the shortcut.
+            {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                let gs = app.global_shortcut();
+                // macOS: ⌥⌘0 toggle + ⌘⇧N new note
+                // Windows: Alt+H hide / Alt+S show + Ctrl+Shift+N new note
+                let keys = if cfg!(target_os = "macos") {
+                    vec!["Alt+CommandOrControl+0", "Shift+CommandOrControl+N"]
+                } else {
+                    vec!["Alt+H", "Alt+S", "Control+Shift+N"]
+                };
+                for accel in keys {
+                    match gs.register(accel) {
+                        Ok(()) => eprintln!("[global-shortcut] {accel} registered OK"),
+                        Err(e) => eprintln!("[global-shortcut] {accel} FAILED: {e}"),
+                    }
+                }
+            }
 
             // closing the manager window HIDES it (resident app, macOS convention); only
             // the tray「退出」actually quits (P1-5). Bring it back via tray「便签列表」.
@@ -563,22 +608,26 @@ fn main() {
             let translucent_i = MenuItemBuilder::with_id("win:translucent", "半透明")
                 .accelerator("CmdOrCtrl+Alt+T")
                 .build(app)?;
+            // 透明度 levels submenu (per-note window opacity, adjustable)
+            let mut alpha_b = SubmenuBuilder::new(app, "透明度");
+            for (mid, label) in [
+                ("win:alpha:1", "不透明"),
+                ("win:alpha:0.85", "轻微 (85%)"),
+                ("win:alpha:0.7", "中等 (70%)"),
+                ("win:alpha:0.55", "较透 (55%)"),
+                ("win:alpha:0.4", "很透 (40%)"),
+            ] {
+                let it = MenuItemBuilder::with_id(mid, label).build(app)?;
+                alpha_b = alpha_b.item(&it);
+            }
+            let alpha_menu = alpha_b.build()?;
             let collapseall_i = MenuItemBuilder::with_id("win:collapseall", "全部折叠").build(app)?;
             let expandall_i = MenuItemBuilder::with_id("win:expandall", "全部展开").build(app)?;
             let fronts_i = MenuItemBuilder::with_id("win:fronts", "前置全部窗口").build(app)?;
-            // 隐藏全部 ⌘H / 显示全部 ⌘S — clear the desktop and bring notes back (windows stay alive)
-            let hideall_i = MenuItemBuilder::with_id("win:hideall", "隐藏全部")
-                .accelerator("CmdOrCtrl+H")
-                .build(app)?;
-            let showall_i = MenuItemBuilder::with_id("win:showall", "显示全部")
-                .accelerator("CmdOrCtrl+S")
-                .build(app)?;
             let window_menu = SubmenuBuilder::new(app, "窗口")
                 .item(&ontop_i)
                 .item(&translucent_i)
-                .separator()
-                .item(&hideall_i)
-                .item(&showall_i)
+                .item(&alpha_menu)
                 .separator()
                 .item(&collapseall_i)
                 .item(&expandall_i)
@@ -615,7 +664,8 @@ fn main() {
             delete_blob,
             flush_ack,
             animate_height,
-            set_window_alpha
+            set_window_alpha,
+            dbg
         ])
         .run(tauri::generate_context!())
         .expect("error while running stickynote");

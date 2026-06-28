@@ -113,3 +113,7 @@ export async function flushAck(): Promise<void> {
 export async function setWindowAlpha(alpha: number): Promise<void> {
   await call('set_window_alpha', { alpha })
 }
+/** TEMP debug → backend stderr (dev log). */
+export async function dbg(msg: string): Promise<void> {
+  await call('dbg', { msg })
+}

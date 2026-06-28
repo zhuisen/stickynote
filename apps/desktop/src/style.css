@@ -111,20 +111,28 @@ body.collapsed .fold-view {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* bigger resize hit-zones for the borderless window (UX-1) */
+/* generous resize hit-zones for the borderless window — easy to grab from any edge/corner.
+   The top-MIDDLE stays the drag bar (move the note); the four CORNERS + L/R/bottom edges resize. */
 .rz { position: absolute; z-index: 4; }
-.rz-w { left: 0; top: 8px; bottom: 8px; width: 7px; cursor: ew-resize; }
-.rz-e { right: 0; top: 8px; bottom: 8px; width: 7px; cursor: ew-resize; }
-.rz-s { left: 8px; right: 8px; bottom: 0; height: 8px; cursor: ns-resize; }
-.rz-sw { left: 0; bottom: 0; width: 16px; height: 16px; cursor: nesw-resize; }
-.rz-se { right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; }
+.rz-w { left: 0; top: 22px; bottom: 22px; width: 12px; cursor: ew-resize; }
+.rz-e { right: 0; top: 22px; bottom: 22px; width: 12px; cursor: ew-resize; }
+.rz-s { left: 22px; right: 22px; bottom: 0; height: 12px; cursor: ns-resize; }
+.rz-nw { left: 0; top: 0; width: 22px; height: 22px; cursor: nwse-resize; }
+.rz-ne { right: 0; top: 0; width: 22px; height: 22px; cursor: nesw-resize; }
+.rz-sw { left: 0; bottom: 0; width: 22px; height: 22px; cursor: nesw-resize; }
+.rz-se { right: 0; bottom: 0; width: 22px; height: 22px; cursor: nwse-resize; }
+/* keep the bar's color dot + ✕ clickable ABOVE the two top corners */
+body.sticky .colorbtn,
+body.sticky .x { position: relative; z-index: 5; }
 /* folded strip is fixed-height (20px): the bottom/corner + right-edge handles (z-index 4) would
    sit OVER the close × (in the bar, z-index 3) in such a short window and steal its clicks. Drop
    them when collapsed — the left edge still resizes width; the × stays clickable. */
 body.collapsed .rz-s,
 body.collapsed .rz-se,
 body.collapsed .rz-sw,
-body.collapsed .rz-e {
+body.collapsed .rz-e,
+body.collapsed .rz-nw,
+body.collapsed .rz-ne {
   display: none;
 }
 .colorbtn { width: 13px; height: 13px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.25); cursor: pointer; padding: 0; opacity: 0.5; }
