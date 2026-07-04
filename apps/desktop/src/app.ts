@@ -16,7 +16,7 @@ import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen, emit } from '@tauri-apps/api/event'
 // global shortcuts (⌥⌘0, ⌘⇧N) are now registered in RUST — immune to JS HMR/reload
 import { ask, message } from '@tauri-apps/plugin-dialog'
-import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck, dbg } from './store.js'
+import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck } from './store.js'
 import { loadSyncIndex, saveSyncIndex, loadSyncConfig, saveSyncConfig, type SyncConfig } from './store.js'
 import { PERSISTENT } from './store.js'
 import {
@@ -43,6 +43,7 @@ import './style.css'
 
 const DEFAULT_W = 260
 const DEFAULT_H = 260
+const IS_MAC = navigator.userAgent.includes('Mac')
 let manifest: NoteMeta[] = []
 let query = ''
 let allHidden = false // are all sticky windows currently faded (global ⌥⌘0 toggle)
@@ -180,6 +181,8 @@ async function openSticky(m: NoteMeta): Promise<void> {
     minWidth: 180,
     minHeight: 20, // aggressive: notes can be dragged down to a 20px sliver
     decorations: false,
+    maximizable: false, // dblclick on the drag bar must FOLD, never trigger the built-in maximize (B10)
+    ...(IS_MAC ? {} : { shadow: false }), // Windows: the default shadow paints a 1px border on the borderless paper
     alwaysOnTop: m.onTop ?? true, // 浮动在最前面 (per-note, toggled via ⌥⌘F)
     resizable: true,
     title: m.title || '便签',
@@ -187,6 +190,9 @@ async function openSticky(m: NoteMeta): Promise<void> {
     ...(m.x !== null && m.y !== null ? { x: m.x, y: m.y } : {}),
   }
   const w = new WebviewWindow(label, opts)
+  // a freshly opened note is fully visible — resync the global-fade flag so the next
+  // fade shortcut fades EVERYTHING instead of "restoring" out of phase (B14)
+  allHidden = false
   const done = (): void => {
     opening.delete(label)
   }
@@ -295,8 +301,11 @@ async function gcBlobs(): Promise<void> {
     }
     for (const ref of collectBlobRefs(doc)) referenced.add(ref.blobId)
   }
-  for (const id of await listBlobs()) {
-    if (!referenced.has(id)) await deleteBlob(id)
+  for (const b of await listBlobs()) {
+    // never GC a freshly written blob (<120s): it may be referenced only by a note whose save is
+    // still inside its 400ms debounce, so it looks unreferenced on disk right now (audit B3)
+    if (b.ageSecs < 120) continue
+    if (!referenced.has(b.id)) await deleteBlob(b.id)
   }
 }
 
@@ -462,27 +471,6 @@ async function bringAllToFront(): Promise<void> {
     }
   }
 }
-// ⌘H: clear the desktop — hide every sticky window (kept alive, restored by ⌘S, reshown on relaunch)
-async function hideAll(): Promise<void> {
-  const open = manifest.filter((x) => x.open)
-  void dbg(`hideAll() called — ${open.length} open notes`)
-  for (const m of open) {
-    const w = await WebviewWindow.getByLabel(`sticky-${m.id}`)
-    if (w) await w.hide()
-    else void dbg(`  no window for ${m.id.slice(0, 8)}`)
-  }
-  allHidden = true
-}
-// ⌘S: show every open note again (re-create any whose window was lost)
-async function showAll(): Promise<void> {
-  for (const m of manifest.filter((x) => x.open)) {
-    const w = await WebviewWindow.getByLabel(`sticky-${m.id}`)
-    if (w) await w.show()
-    else await openSticky(m)
-  }
-  allHidden = false
-}
-
 // ---------- events ----------
 app.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest('button')
@@ -512,6 +500,16 @@ $('#search').addEventListener('input', (e) => {
   query = (e.target as HTMLInputElement).value
   renderList()
 })
+
+// Windows/Linux: no native menu bar → mirror the manager's ⌘N accelerator in JS
+if (!IS_MAC) {
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault()
+      void createSticky()
+    }
+  })
+}
 
 // ---------- sync settings UI + status dot ----------
 const SYNC_TITLES: Record<SyncStatus, string> = {

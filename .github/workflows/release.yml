@@ -16,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest # Apple silicon
-            args: '--target aarch64-apple-darwin'
-          - platform: macos-13 # Intel
-            args: '--target x86_64-apple-darwin'
+          # ONE universal .dmg (Apple silicon + Intel). Do NOT bring back a macos-13 Intel job:
+          # GitHub retired those runners — the job queues for 24h and the whole run gets cancelled.
+          - platform: macos-latest
+            args: '--target universal-apple-darwin'
           - platform: windows-latest
             args: ''
     runs-on: ${{ matrix.platform }}
@@ -33,7 +33,10 @@ jobs:
           node-version: 20
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable # host target (arm64 on macos-latest, x86_64 on macos-13) is pre-installed
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # both mac targets for the universal build; harmless extra on the windows runner
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: swatinem/rust-cache@v2
         with:

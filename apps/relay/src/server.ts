@@ -62,10 +62,25 @@ export function startRelay(opts: RelayOpts = {}): Promise<RelayHandle> {
     res.writeHead(404)
     res.end()
   })
+  // an unhandled 'error' on the http.Server (e.g. a listen/socket fault) is also a process-killing
+  // uncaughtException — same crash class as the WS one below (audit B5, review follow-up).
+  httpServer.on('error', (err) => {
+    console.error('[relay] http error:', err)
+  })
 
   const wss = new WebSocketServer({ server: httpServer })
+  // a socket-level 'error' with NO listener becomes an uncaughtException → the whole relay
+  // process exits, taking every device's connection + all in-memory rooms with it. A single
+  // malformed WebSocket frame (e.g. RSV bit set) from any client triggers it (audit B5). Both
+  // the server and each connection must have an error listener so it's logged, not fatal.
+  wss.on('error', (err) => {
+    console.error('[relay] wss error:', err)
+  })
 
   wss.on('connection', (ws, req) => {
+    ws.on('error', (err) => {
+      console.error('[relay] ws error:', err)
+    })
     if (token) {
       const u = new URL(req.url ?? '/', 'http://localhost')
       if (u.searchParams.get('token') !== token) {

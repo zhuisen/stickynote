@@ -23,9 +23,7 @@
     "core:window:allow-scale-factor",
     "core:window:allow-outer-position",
     "core:window:allow-outer-size",
-    "global-shortcut:allow-register",
-    "global-shortcut:allow-unregister",
-    "global-shortcut:allow-is-registered",
+    "core:window:deny-internal-toggle-maximize",
     "dialog:default",
     "core:menu:default"
   ]

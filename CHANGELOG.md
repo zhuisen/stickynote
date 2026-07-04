@@ -2,6 +2,30 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [Unreleased]
+
+### New
+- **Windows parity batch** (audit `docs/AUDIT_20260704.md` §4):
+  - Per-window opacity on Windows (`WS_EX_LAYERED` + `SetLayeredWindowAttributes`) — global fade `Alt+H`/`Alt+S`, 半透明 toggle, 透明度 levels and per-note restore now work.
+  - Windows global shortcut for new note is now **`Alt+N`** (was Ctrl+Shift+N, which clashed with Chrome/Edge incognito).
+  - No menu bar on Windows (a Win32 menu strip would cover every borderless sticky); the menu accelerators are mirrored as in-app `Ctrl+…` shortcuts (new/delete/copy-plain/font size/link/checklist/float/translucent) and tooltips show `Ctrl+…`.
+  - Right-click menu gains 浮动在最前面 / 半透明 / 透明度 (5 levels) / 删除便签 — mouse-only fallback for the window ops (both platforms).
+- **Single-instance guard** (`tauri-plugin-single-instance`) — a second launch focuses the existing manager instead of spawning a twin process that could corrupt the manifest and let blob GC wipe images (audit B1/P0). Temp-file names now carry the pid and only stale temps are swept.
+
+### Fixed
+- **Data-loss / crash batch** (audit `docs/AUDIT_20260704.md` P1, cross-reviewed):
+  - Image copy/paste no longer leaks the AEAD key: `blobKey`/`nonce` are never written to the OS clipboard (a review-caught regression from the first B2 attempt — the general clipboard is world-readable and Universal-Clipboard-synced while the ciphertext blob is readable on disk). Same-window copy/paste keeps the image via ProseMirror's internal slice; `blobId`/`mime`/`alt` still round-trip. (B2)
+  - Blob GC skips blobs younger than 120s, so a just-inserted image whose note-save is still inside its 400ms debounce is no longer deleted (`list_blobs` now returns each blob's age). (B3)
+  - Relay survives malformed input: added `error` listeners on the WebSocket server, each connection, and the HTTP server — a single malformed frame used to throw an uncaughtException and kill the whole relay (regression test added). (B5)
+  - Tray-quit flush handshake waits for in-flight disk writes to drain (up to 10s, was a blind 3s cap) so a slow multi-MB save isn't cut off mid-rename; repeat quit clicks are ignored; **macOS ⌘Q now routes through the same handshake** instead of Tauri's default quit (was bypassing the flush entirely). (B7)
+- Sticky windows set `maximizable: false` (+ capability deny): on Windows, double-clicking the drag bar used to trigger the built-in maximize before folding (B10).
+- Geometry reports read the DPI scale factor fresh each time — mixed-DPI Windows setups no longer persist wrong note positions (parity Step 5).
+- Global-fade state flag resyncs when a note opens, so the next fade shortcut fades everything instead of running one press out of phase (B14).
+- Folded strip can be width-resized again — the left-edge hit zone had zero height on the 20px strip (B26).
+- Global-shortcut handling routes on the parsed key code instead of Debug-format strings (B35); per-fire stderr logging removed and the leftover `dbg` debug command deleted (B36).
+- Slim overlay scrollbars — WebView2's wide default bar ate the 260px paper (parity Step 7).
+- CI: dropped the retired `macos-13` Intel runner (jobs queued 24h and cancelled every release run); macOS now ships one **universal** .dmg built on `macos-latest`.
+
 ## [0.3.0] — 2026-06-28
 
 ### New

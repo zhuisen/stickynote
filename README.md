@@ -19,8 +19,11 @@ Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Appl
 - Fold to a single strip (persisted) · resize from edges/corners · cascade placement near screen center
 - Float on top ⌥⌘F · Translucent ⌥⌘T · Adjustable opacity (5 levels) · Collapse/Expand all · Bring all to front
 - **Global fade**: macOS `⌥⌘0` / Windows `Alt+H` to fade all notes; press again / `Alt+S` to restore (works from any app)
-- New note ⌘N (also global ⌘⇧N) · Delete ⌘W (empty = instant, has content = confirm)
+- New note ⌘N (also global ⌘⇧N; Windows global `Alt+N`) · Delete ⌘W (empty = instant, has content = confirm)
 - Tray icon (new / list / quit) · native macOS menu bar (文件 / 编辑 / 格式 / 颜色 / 窗口)
+- **Windows parity**: window opacity via layered windows; no menu bar — the ⌘ accelerators are mirrored as
+  Ctrl+… in-app shortcuts, and the right-click menu carries the window ops (float / translucent / opacity / delete).
+  Note: `Alt+H`/`Alt+S`/`Alt+N` are registered system-wide while stickynote runs (they shadow e.g. Outlook's Alt+S).
 
 **Storage**
 - Local-first: per-note Yjs doc + JSON manifest, atomic writes (temp + fsync + rename)

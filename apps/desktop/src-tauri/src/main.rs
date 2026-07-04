@@ -10,10 +10,10 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
-use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
 
@@ -69,12 +69,24 @@ fn safe(id: &str) -> Result<&str, String> {
 /// Atomic write: temp file + fsync + rename. The target is always the old complete
 /// file or the new complete file — never a truncated half.
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Count of disk writes currently in flight. The tray-quit handshake waits for this to reach 0
+/// before exit(0) so a slow/large save can't be cut off mid-rename (audit B7). Every persistence
+/// command funnels through atomic_write, so wrapping it here covers save_note/index/blob/etc.
+static INFLIGHT_WRITES: AtomicU64 = AtomicU64::new(0);
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    INFLIGHT_WRITES.fetch_add(1, Ordering::SeqCst);
+    let r = atomic_write_inner(path, bytes);
+    INFLIGHT_WRITES.fetch_sub(1, Ordering::SeqCst);
+    r
+}
+
+fn atomic_write_inner(path: &Path, bytes: &[u8]) -> Result<(), String> {
     // unique temp name per write (P1-1): concurrent writes to the same target must not
-    // truncate each other's temp file. rename(2) within the dir stays atomic.
+    // truncate each other's temp file. rename(2) within the dir stays atomic. The pid keeps
+    // names unique ACROSS processes too (defense-in-depth under the single-instance guard).
     let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp{n}"));
+    let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
     {
         let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
         f.write_all(bytes).map_err(|e| e.to_string())?;
@@ -174,9 +186,18 @@ fn get_blob(app: tauri::AppHandle, blob_id: String) -> Result<Option<Vec<u8>>, S
     read_opt(&data_dir(&app)?.join("blobs").join(safe(&blob_id)?))
 }
 
-/// List all stored blob ids (filenames). Used by the JS-side mark-sweep GC.
+/// A stored blob's id + how many seconds ago it was last written. GC skips very-new blobs.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BlobInfo {
+    id: String,
+    age_secs: u64,
+}
+
+/// List all stored blobs (id + age). Used by the JS-side mark-sweep GC, which must NOT delete a
+/// freshly written blob whose referencing note is still inside its save debounce (audit B3).
 #[tauri::command]
-fn list_blobs(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+fn list_blobs(app: tauri::AppHandle) -> Result<Vec<BlobInfo>, String> {
     let dir = data_dir(&app)?.join("blobs");
     let mut out = Vec::new();
     let rd = match fs::read_dir(&dir) {
@@ -191,7 +212,16 @@ fn list_blobs(app: tauri::AppHandle) -> Result<Vec<String>, String> {
         if let Ok(name) = e.file_name().into_string() {
             // blob ids never contain a dot (safe()); skip temp/partial files (e.g. <id>.tmp7)
             if !name.contains('.') {
-                out.push(name);
+                // an unreadable/future mtime -> age 0 -> treated as brand-new -> GC skips it
+                // (favor never deleting a live blob over reclaiming an orphan promptly)
+                let age_secs = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                out.push(BlobInfo { id: name, age_secs });
             }
         }
     }
@@ -208,18 +238,52 @@ fn delete_blob(app: tauri::AppHandle, blob_id: String) -> Result<(), String> {
     }
 }
 
-/// TEMP debug: webview -> stderr (dev log).
-#[tauri::command]
-fn dbg(msg: String) {
-    eprintln!("[DBG] {msg}");
-}
-
 static QUIT_ACKS: AtomicU64 = AtomicU64::new(0);
+/// Set once the tray-quit handshake starts, so a second「退出」click doesn't zero the ack
+/// count and race the exit before the re-acks land (audit B7).
+static QUITTING: AtomicBool = AtomicBool::new(false);
 
 /// A window calls this after flushing during the tray-quit handshake (P0-A).
 #[tauri::command]
 fn flush_ack() {
-    QUIT_ACKS.fetch_add(1, Ordering::Relaxed);
+    QUIT_ACKS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Start the quit flush handshake and exit. Shared by the tray「退出」and the macOS ⌘Q menu item
+/// so EVERY quit path flushes — ⌘Q used to hit Tauri's default quit and bypass this entirely,
+/// dropping unsaved edits (audit B7 review follow-up).
+fn begin_quit(app: &tauri::AppHandle) {
+    // ignore repeat quit requests — restarting the handshake would zero the ack count and could
+    // exit before the re-acks arrive (audit B7).
+    if QUITTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // wait until every window acks its flush AND every in-flight disk write has drained, up to a
+    // 10s cap. The old 3s cap could exit(0) mid-rename on a large save (a multi-MB doc marshalled
+    // through the JSON IPC bridge takes seconds), silently dropping the last edit (audit B7).
+    let target = app.webview_windows().len() as u64;
+    QUIT_ACKS.store(0, Ordering::SeqCst);
+    let _ = app.emit("app:quit", ());
+    let handle = app.clone();
+    thread::spawn(move || {
+        for i in 0..100 {
+            let acked = QUIT_ACKS.load(Ordering::SeqCst) >= target;
+            let quiescent = INFLIGHT_WRITES.load(Ordering::SeqCst) == 0;
+            if acked && quiescent {
+                break;
+            }
+            if i == 99 {
+                eprintln!(
+                    "[quit] timed out after 10s: {}/{} windows acked, {} write(s) still in flight — some edits may not have flushed",
+                    QUIT_ACKS.load(Ordering::SeqCst),
+                    target,
+                    INFLIGHT_WRITES.load(Ordering::SeqCst)
+                );
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        handle.exit(0);
+    });
 }
 
 /// Smoothly animate the window to a new height (keeps top-left + width). On macOS this
@@ -276,8 +340,9 @@ fn animate_height(window: tauri::WebviewWindow, height: f64) -> Result<(), Strin
     Ok(())
 }
 
-/// Set this window's overall opacity (1.0 = opaque, <1.0 = translucent). macOS NSWindow.alphaValue
-/// — uniform see-through translucency (Apple Stickies「半透明」). Toggled per note.
+/// Set this window's overall opacity (1.0 = opaque, <1.0 = translucent). macOS NSWindow.alphaValue;
+/// Windows WS_EX_LAYERED + SetLayeredWindowAttributes — uniform see-through translucency
+/// (Apple Stickies「半透明」+ the global fade shortcut). Toggled per note.
 #[tauri::command]
 fn set_window_alpha(window: tauri::WebviewWindow, alpha: f64) -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -297,7 +362,30 @@ fn set_window_alpha(window: tauri::WebviewWindow, alpha: f64) -> Result<(), Stri
             })
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let win = window.clone();
+        window
+            .run_on_main_thread(move || {
+                if let Ok(h) = win.hwnd() {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{
+                        GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+                        GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED,
+                    };
+                    let hwnd = h.0 as windows_sys::Win32::Foundation::HWND;
+                    // floor at 0.05 — the global fade uses 0.08; never let a window go fully
+                    // invisible+click-through by accident
+                    let a = (alpha.clamp(0.05, 1.0) * 255.0).round() as u8;
+                    unsafe {
+                        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+                        SetLayeredWindowAttributes(hwnd, 0, a, LWA_ALPHA);
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (window, alpha);
     }
@@ -306,22 +394,38 @@ fn set_window_alpha(window: tauri::WebviewWindow, alpha: f64) -> Result<(), Stri
 
 fn main() {
     tauri::Builder::default()
+        // MUST be the first plugin: a second launch (double-clicking the shortcut again — the
+        // norm on Windows) would share the data dir, corrupt index.bin and let blob GC wipe
+        // images (audit B1). Instead it focuses the existing instance's manager.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state != tauri_plugin_global_shortcut::ShortcutState::Pressed {
                         return;
                     }
-                    let s = format!("{shortcut:?}");
-                    eprintln!("[global-shortcut] {s} fired");
-                    if s.contains("Digit0") || s.contains("KeyH") {
+                    use tauri_plugin_global_shortcut::Code;
+                    // route by KEY only — the modifiers were already enforced at registration,
+                    // and key comparison doesn't depend on Debug-format strings staying stable.
+                    match shortcut.key {
                         // macOS ⌥⌘0 or Windows Alt+H → fade/hide
-                        let _ = app.emit("tray:fade", ());
-                    } else if s.contains("KeyS") {
+                        Code::Digit0 | Code::KeyH => {
+                            let _ = app.emit("tray:fade", ());
+                        }
                         // Windows Alt+S → show (unfade)
-                        let _ = app.emit("tray:show", ());
-                    } else if s.contains("KeyN") {
-                        let _ = app.emit("tray:new", ());
+                        Code::KeyS => {
+                            let _ = app.emit("tray:show", ());
+                        }
+                        // macOS ⌘⇧N or Windows Alt+N → new note
+                        Code::KeyN => {
+                            let _ = app.emit("tray:new", ());
+                        }
+                        _ => {}
                     }
                 })
                 .build(),
@@ -337,6 +441,8 @@ fn main() {
                 emit_to_focused(app, "menu:color", c);
             } else if id == "note:new" {
                 let _ = app.emit("tray:new", ());
+            } else if id == "menu:quit" {
+                begin_quit(app); // macOS ⌘Q → same flush handshake as the tray「退出」(B7)
             } else if id == "note:delete" {
                 emit_to_focused(app, "menu:delete", "");
             } else if let Some(op) = id.strip_prefix("win:") {
@@ -357,7 +463,18 @@ fn main() {
                         for e in rd.flatten() {
                             if let Ok(n) = e.file_name().into_string() {
                                 if n.contains(".tmp") {
-                                    let _ = fs::remove_file(e.path());
+                                    // only sweep STALE temp files — a fresh one may belong to a
+                                    // concurrent writer (audit B1 defense-in-depth)
+                                    let stale = e
+                                        .metadata()
+                                        .and_then(|m| m.modified())
+                                        .ok()
+                                        .and_then(|t| t.elapsed().ok())
+                                        .map(|d| d.as_secs() > 300)
+                                        .unwrap_or(true);
+                                    if stale {
+                                        let _ = fs::remove_file(e.path());
+                                    }
                                 }
                             }
                         }
@@ -390,23 +507,7 @@ fn main() {
                             let _ = w.set_focus();
                         }
                     }
-                    "quit" => {
-                        // flush handshake (P0-A): wait until every window acks its flush
-                        // (or a ~3s cap) instead of a fixed blind sleep.
-                        let target = app.webview_windows().len() as u64;
-                        QUIT_ACKS.store(0, Ordering::Relaxed);
-                        let _ = app.emit("app:quit", ());
-                        let handle = app.clone();
-                        thread::spawn(move || {
-                            for _ in 0..30 {
-                                if QUIT_ACKS.load(Ordering::Relaxed) >= target {
-                                    break;
-                                }
-                                thread::sleep(Duration::from_millis(100));
-                            }
-                            handle.exit(0);
-                        });
-                    }
+                    "quit" => begin_quit(app),
                     _ => {}
                 })
                 .build(app)?;
@@ -417,11 +518,11 @@ fn main() {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt;
                 let gs = app.global_shortcut();
                 // macOS: ⌥⌘0 toggle + ⌘⇧N new note
-                // Windows: Alt+H hide / Alt+S show + Ctrl+Shift+N new note
+                // Windows: Alt+H hide / Alt+S show / Alt+N new note
                 let keys = if cfg!(target_os = "macos") {
                     vec!["Alt+CommandOrControl+0", "Shift+CommandOrControl+N"]
                 } else {
-                    vec!["Alt+H", "Alt+S", "Control+Shift+N"]
+                    vec!["Alt+H", "Alt+S", "Alt+N"]
                 };
                 for accel in keys {
                     match gs.register(accel) {
@@ -443,15 +544,25 @@ fn main() {
                 });
             }
 
-            // ---- native macOS menu bar (Apple-Stickies style) ----
+            // ---- native menu bar: macOS ONLY (Apple-Stickies style) ----
+            // On Windows, set_menu would bolt a classic Win32 menu strip onto EVERY window —
+            // including each 260px borderless sticky — so the whole block is gated off there;
+            // sticky.ts mirrors the accelerators in a JS keydown fallback instead.
             // 格式/颜色 items carry "fmt:"/"color:" ids; on_menu_event routes them to the
             // focused sticky's editor. 编辑 uses system predefined items. Accelerators here
             // double as the app's keyboard shortcuts (Apple-matching), so they intercept the
             // keystroke before the webview — Tiptap's own keymap stays dormant (single toggle).
+            #[cfg(target_os = "macos")]
+            {
+            use tauri::menu::SubmenuBuilder;
+            // custom ⌘Q (not the predefined .quit(), which bypasses the flush handshake) → begin_quit
+            let quit_i = MenuItemBuilder::with_id("menu:quit", "退出 stickynote")
+                .accelerator("CmdOrCtrl+Q")
+                .build(app)?;
             let app_menu = SubmenuBuilder::new(app, "stickynote")
                 .about(None)
                 .separator()
-                .quit()
+                .item(&quit_i)
                 .build()?;
 
             let undo_i = MenuItemBuilder::with_id("fmt:undo", "撤销")
@@ -645,6 +756,7 @@ fn main() {
                 .item(&window_menu)
                 .build()?;
             app.handle().set_menu(app_bar)?;
+            }
 
             Ok(())
         })
@@ -664,8 +776,7 @@ fn main() {
             delete_blob,
             flush_ack,
             animate_height,
-            set_window_alpha,
-            dbg
+            set_window_alpha
         ])
         .run(tauri::generate_context!())
         .expect("error while running stickynote");

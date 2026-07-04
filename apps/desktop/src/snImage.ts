@@ -1,4 +1,4 @@
-import { Node } from '@tiptap/core'
+import { Node, mergeAttributes } from '@tiptap/core'
 import { decryptBlob } from '@stickynote/core'
 
 export interface SnImageOptions {
@@ -23,13 +23,43 @@ export const SnImage = Node.create<SnImageOptions>({
     return { getCiphertext: () => undefined, resolveCiphertext: async () => undefined }
   },
 
+  // blobId + mime + alt round-trip through data-* HTML so a same-app copy/paste keeps the image
+  // identity. blobKey/nonce are DELIBERATELY never serialized to HTML: the general OS clipboard
+  // (text/html flavor) is readable by any local app and is synced to other devices via Universal
+  // Clipboard, while the ciphertext blob is plainly readable on disk — putting the AEAD key there
+  // would let a local reader (or a clipboard-synced non-paired device) decrypt it, breaking
+  // E2EE-at-rest (review finding on audit B2). Same-window copy/paste preserves the key via
+  // ProseMirror's internal clipboard slice; a cross-window paste yields a key-less placeholder
+  // (recoverable, and never a silent blob deletion — the pasted node still references blobId, so
+  // gcBlobs keeps the blob). Cross-window image fidelity would need a private in-app channel, not
+  // the shared pasteboard (WKWebView also strips custom clipboard MIME types) — tracked separately.
   addAttributes() {
     return {
-      blobId: { default: null },
-      blobKey: { default: null },
-      nonce: { default: null },
-      mime: { default: 'image/png' },
-      alt: { default: '' },
+      blobId: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-blob-id'),
+        renderHTML: (attrs) => (attrs.blobId ? { 'data-blob-id': attrs.blobId } : {}),
+      },
+      blobKey: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-blob-key'),
+        renderHTML: () => ({}), // never write the decryption key to the OS clipboard
+      },
+      nonce: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-nonce'),
+        renderHTML: () => ({}), // never write the nonce to the OS clipboard
+      },
+      mime: {
+        default: 'image/png',
+        parseHTML: (el) => el.getAttribute('data-mime') || 'image/png',
+        renderHTML: (attrs) => ({ 'data-mime': attrs.mime || 'image/png' }),
+      },
+      alt: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('alt') || '',
+        renderHTML: (attrs) => (attrs.alt ? { alt: attrs.alt } : {}),
+      },
     }
   },
 
@@ -38,7 +68,7 @@ export const SnImage = Node.create<SnImageOptions>({
   },
 
   renderHTML({ HTMLAttributes }) {
-    return ['img', { 'data-blob-id': HTMLAttributes.blobId, alt: HTMLAttributes.alt, class: 'sn-img' }]
+    return ['img', mergeAttributes(HTMLAttributes, { class: 'sn-img' })]
   },
 
   addNodeView() {

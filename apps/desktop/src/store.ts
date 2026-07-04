@@ -99,8 +99,13 @@ export async function getBlob(blobId: string): Promise<Uint8Array | null> {
   const r = await call<number[] | null>('get_blob', { blobId })
   return r ? new Uint8Array(r) : null
 }
-export async function listBlobs(): Promise<string[]> {
-  return (await call<string[]>('list_blobs')) ?? []
+export interface BlobInfo {
+  id: string
+  /** seconds since this blob file was last written (0 if the mtime is unreadable/in the future) */
+  ageSecs: number
+}
+export async function listBlobs(): Promise<BlobInfo[]> {
+  return (await call<BlobInfo[]>('list_blobs')) ?? []
 }
 export async function deleteBlob(blobId: string): Promise<void> {
   await call('delete_blob', { blobId })
@@ -112,8 +117,4 @@ export async function flushAck(): Promise<void> {
 /** Set this window's overall opacity (1.0 opaque, <1.0 translucent) — Apple Stickies「半透明」. */
 export async function setWindowAlpha(alpha: number): Promise<void> {
   await call('set_window_alpha', { alpha })
-}
-/** TEMP debug → backend stderr (dev log). */
-export async function dbg(msg: string): Promise<void> {
-  await call('dbg', { msg })
 }

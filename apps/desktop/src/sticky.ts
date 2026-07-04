@@ -40,6 +40,7 @@ import './style.css'
  */
 
 const win = getCurrentWindow()
+const IS_MAC = navigator.userAgent.includes('Mac')
 const params = new URLSearchParams(location.search)
 const noteId = params.get('note') ?? ''
 let color = params.get('color') ?? 'butter'
@@ -120,6 +121,12 @@ root.innerHTML = `
   <div class="rz rz-se" data-dir="SouthEast"></div>
   <input type="file" id="filepick" accept="image/*" hidden />
 `
+// Windows/Linux: tooltips show Ctrl+… instead of the mac ⌘/⇧/⌥ glyphs
+if (!IS_MAC) {
+  root.querySelectorAll<HTMLElement>('[title]').forEach((el) => {
+    el.title = el.title.replace('⌘⇧', 'Ctrl+Shift+').replace('⌘⌥', 'Ctrl+Alt+').replace('⌘', 'Ctrl+')
+  })
+}
 
 function hexOf(key: string): string {
   return COLORS.find((c) => c.key === key)?.hex ?? '#fff7d6'
@@ -271,9 +278,11 @@ async function boot(): Promise<void> {
     void setWindowAlpha(ev.payload.alpha < 0 ? alpha : ev.payload.alpha)
   })
 
-  const sf = await win.scaleFactor()
   const reportGeom = debounce(async () => {
     if (suppressGeom || collapsed) return
+    // read the scale factor FRESH each report — on mixed-DPI Windows setups (150% laptop +
+    // 100% external) a boot-time snapshot would misconvert after the note moves monitors
+    const sf = await win.scaleFactor()
     const pos = await win.outerPosition()
     const size = await win.outerSize()
     void emit(EV_META, {
@@ -625,6 +634,21 @@ function buildContextMenu(): Promise<Menu> {
       { text: '分隔线', action: () => runFormat('hr') },
       { item: 'Separator' },
       { text: '复制为纯文本', action: () => runFormat('copyplain') },
+      { item: 'Separator' },
+      { text: '浮动在最前面', action: () => void toggleOnTop() },
+      { text: '半透明', action: () => void toggleTranslucent() },
+      {
+        text: '透明度',
+        items: [
+          { text: '不透明', action: () => void setAlpha(1) },
+          { text: '轻微 (85%)', action: () => void setAlpha(0.85) },
+          { text: '中等 (70%)', action: () => void setAlpha(0.7) },
+          { text: '较透 (55%)', action: () => void setAlpha(0.55) },
+          { text: '很透 (40%)', action: () => void setAlpha(0.4) },
+        ],
+      },
+      { item: 'Separator' },
+      { text: '删除便签', action: () => void requestDelete() },
     ],
   })
 }
@@ -635,6 +659,33 @@ document.addEventListener('contextmenu', (e) => {
   if (!ctxMenuPromise) ctxMenuPromise = buildContextMenu()
   void ctxMenuPromise.then((m) => m.popup()).catch((err: unknown) => console.error('[ctxmenu]', err))
 })
+
+// Windows/Linux: there is no native menu bar, so the menu accelerators don't exist — mirror
+// them in JS. (macOS keeps the native-menu path; registering here too would double-toggle.)
+// Tiptap's own keymap already covers bold/italic/underline/strike/highlight/code/headings/
+// lists/undo/redo in the webview; this handles the app-level ones the menu used to own.
+if (!IS_MAC) {
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if (!e.ctrlKey || e.metaKey) return
+      const k = e.key.toLowerCase()
+      let handled = true
+      if (e.altKey && !e.shiftKey && k === 'f') void toggleOnTop()
+      else if (e.altKey && !e.shiftKey && k === 't') void toggleTranslucent()
+      else if (!e.altKey && e.shiftKey && k === 'c') void copyPlain()
+      else if (!e.altKey && e.shiftKey && k === 'l') runFormat('task')
+      else if (!e.altKey && !e.shiftKey && k === 'n') void emit('tray:new', {})
+      else if (!e.altKey && !e.shiftKey && k === 'w') void requestDelete()
+      else if (!e.altKey && !e.shiftKey && k === 'k') promptLink()
+      else if (!e.altKey && !e.shiftKey && (k === '=' || k === '+')) stepFont(1)
+      else if (!e.altKey && !e.shiftKey && k === '-') stepFont(-1)
+      else handled = false
+      if (handled) e.preventDefault()
+    },
+    { capture: true },
+  )
+}
 
 // bigger resize hit-zones for the borderless window (UX-1): edges + bottom corners
 root.querySelectorAll<HTMLElement>('.rz').forEach((h) => {

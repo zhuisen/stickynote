@@ -1,8 +1,56 @@
 import { describe, it, expect } from 'vitest'
+import net from 'node:net'
+import http from 'node:http'
 import { startRelay } from '../src/server.js'
 import { EncryptedSyncProvider, WebSocketTransport, deriveWorkspaceKey } from '@stickynote/core'
 
 const GK = deriveWorkspaceKey('integration-test-key')
+
+// the RFC 6455 §1.3 example handshake nonce ("the sample nonce" b64-encoded) — NOT a credential
+const WS_HANDSHAKE_KEY = Buffer.from('the sample nonce').toString('base64')
+
+function httpGet(port: number, path: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path }, (res) => {
+      let body = ''
+      res.on('data', (c) => (body += c))
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body }))
+    })
+    req.on('error', reject)
+  })
+}
+
+/** Do the WS handshake by hand, then send an UNMASKED client frame — a protocol violation
+ * (RFC 6455 §5.1) that makes `ws` emit a socket-level 'error'. Without a listener that becomes an
+ * uncaughtException and kills the relay process (audit B5). */
+function sendMalformedFrame(port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      sock.write(
+        'GET / HTTP/1.1\r\n' +
+          `Host: 127.0.0.1:${port}\r\n` +
+          'Upgrade: websocket\r\nConnection: Upgrade\r\n' +
+          `Sec-WebSocket-Key: ${WS_HANDSHAKE_KEY}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      )
+    })
+    let hs = ''
+    let upgraded = false
+    sock.on('data', (buf) => {
+      if (upgraded) return
+      hs += buf.toString('latin1')
+      if (hs.includes('\r\n\r\n')) {
+        upgraded = true
+        sock.write(Buffer.from([0x81, 0x01, 0x41])) // FIN+text, len 1, mask bit unset → illegal
+        setTimeout(() => {
+          sock.destroy()
+          resolve()
+        }, 100)
+      }
+    })
+    sock.on('error', () => resolve()) // relay may reset us after the violation — expected
+    setTimeout(() => reject(new Error('handshake timed out')), 2000)
+  })
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms))
@@ -98,6 +146,33 @@ describe('end-to-end sync over a real WebSocket relay', () => {
     const got = await b.getBlob('blob-abc')
     expect(got).not.toBeNull()
     expect(new TextDecoder().decode(got!)).toBe('already-encrypted-image-bytes')
+
+    tA.close()
+    tB.close()
+    await relay.close()
+  })
+
+  it('a malformed WebSocket frame does not crash the relay (audit B5)', async () => {
+    const relay = await startRelay({ port: 0 })
+    await sendMalformedFrame(relay.port)
+    await delay(100)
+
+    // the process is still up: /health answers AND a fresh pair can still sync end-to-end
+    const health = await httpGet(relay.port, '/health')
+    expect(health.status).toBe(200)
+    expect(health.body).toBe('ok')
+
+    const url = `ws://127.0.0.1:${relay.port}`
+    const tA = new WebSocketTransport({ url })
+    const tB = new WebSocketTransport({ url })
+    const a = new EncryptedSyncProvider({ transport: tA, workspaceKey: GK })
+    const b = new EncryptedSyncProvider({ transport: tB, workspaceKey: GK })
+    const ha = await a.openDoc('note-after-malformed')
+    const hb = await b.openDoc('note-after-malformed')
+    await delay(120)
+    ha.ydoc.getText('body').insert(0, 'still alive')
+    await waitFor(() => hb.ydoc.getText('body').toString() === 'still alive')
+    expect(hb.ydoc.getText('body').toString()).toBe('still alive')
 
     tA.close()
     tB.close()
