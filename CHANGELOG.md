@@ -4,6 +4,15 @@ All notable changes to stickynote are documented here. Format follows [Keep a Ch
 
 ## [Unreleased]
 
+### Changed
+- **Sync protocol hardening** (audit `docs/AUDIT_20260704.md` §5 P1 family, cross-reviewed) — one coherent mechanism replaces an unbounded, non-durable relay log:
+  - **Snapshot compaction** — a client publishes a full-state encrypted snapshot every ~150 edits (and a deferred one after each open/reconnect); it supersedes the relay's whole frame log, so the log and the replay cost stay bounded instead of growing forever (B6/B21). A `LOG_HARD_CAP` backstop bounds memory even for a misbehaving client (never dropping the base snapshot).
+  - **Reconnect self-heal** — on every reconnect a device re-seeds its full state, so an edit lost into a half-dead socket (a `send()` that "succeeded" into a zombie connection) is recovered (B4). The re-seed is **deferred past a grace window** so it merges the relay's replay first and can't compact away a peer's concurrent edits (cross-review P1).
+  - **Durable relay** — rooms (compacted logs) + blobs persist to disk (`RELAY_DATA_DIR`, atomic writes) and reload on boot, with a final flush on `SIGTERM`/`SIGINT`; a relay restart no longer starts empty and lose history (B22).
+  - **Relay hardening** — `maxPayload` cap (B23); the token is sent as an auth message, not in the URL query where reverse-proxy logs would capture it, with a constant-time compare and a pre-auth connection timeout (B24); `error` listeners on the WS server, each socket, and the HTTP server so a malformed frame can't crash the process (B5); graceful close terminates live sockets.
+  - **Client robustness** — a decryptable-but-malformed update is skipped, not fatal (B19); `getBlob` uses per-waiter timeouts (B18); reconnect uses exponential backoff + jitter (B33); the local `pending` buffer is bounded by snapshotting (B20).
+  - **Deploy note**: the relay must be redeployed to 0.4.0 **before** clients update — the token moved off the URL, and an old relay with a token set would reject a new (URL-tokenless) client. New relays still accept the old URL-token for a smooth transition.
+
 ### New
 - **Windows parity batch** (audit `docs/AUDIT_20260704.md` §4):
   - Per-window opacity on Windows (`WS_EX_LAYERED` + `SetLayeredWindowAttributes`) — global fade `Alt+H`/`Alt+S`, 半透明 toggle, 透明度 levels and per-note restore now work.

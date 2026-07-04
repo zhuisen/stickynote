@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { EncryptedSyncProvider, InProcessTransport } from '../src/encryptedProvider.js'
+import * as Y from 'yjs'
+import { EncryptedSyncProvider, InProcessTransport, encryptFrame, decryptFrame, type SyncTransport } from '../src/encryptedProvider.js'
 import { runSyncProviderCompliance } from '../src/providerCompliance.js'
 import { deriveWorkspaceKey, perDocKey, workspaceFingerprint } from '../src/workspaceKey.js'
 
@@ -74,6 +75,85 @@ describe('EncryptedSyncProvider (self-built E2EE sync)', () => {
     expect(ha.ydoc.getText('body').toString()).toContain('BBB')
     await ha.close()
     await hb.close()
+  })
+
+  it('a decryptable-but-malformed frame is skipped, sync survives (no poison — audit B19)', async () => {
+    const transport = new InProcessTransport()
+    const a = new EncryptedSyncProvider({ transport, workspaceKey: GK })
+    const ha = await a.openDoc('poison-doc')
+    ha.ydoc.getText('body').insert(0, 'before')
+
+    // a frame sealed with the RIGHT key (so it decrypts) whose plaintext is a corrupt Yjs update —
+    // applyUpdate would throw; the provider must swallow it, not crash the subscription.
+    const tmp = new Y.Doc()
+    tmp.getText('body').insert(0, 'valid update source')
+    const corrupt = Y.encodeStateAsUpdate(tmp).slice(0, 4) // truncated → invalid on decode
+    const poison = encryptFrame(perDocKey(GK, 'poison-doc'), corrupt)
+    expect(() => transport.publish('poison-doc', poison, () => {})).not.toThrow()
+
+    // sync still works afterwards: a second device converges and a later edit propagates
+    const b = new EncryptedSyncProvider({ transport, workspaceKey: GK })
+    const hb = await b.openDoc('poison-doc')
+    expect(hb.ydoc.getText('body').toString()).toBe('before')
+    ha.ydoc.getText('body').insert(6, '+after')
+    expect(hb.ydoc.getText('body').toString()).toBe('before+after')
+
+    await ha.close()
+    await hb.close()
+  })
+
+  it('reconnect re-seed waits for the relay replay to merge before compacting (review P1)', async () => {
+    // a transport that fires onReconnect SYNCHRONOUSLY (like WebSocket onopen) but whose relay
+    // replay arrives a tick later — the exact timing that made a synchronous snapshot clobber a peer.
+    const key = perDocKey(GK, 'race-doc')
+    const published: Array<{ frame: Uint8Array; snap: boolean }> = []
+    const subs = new Set<(f: Uint8Array) => void>()
+    const reconnectCbs = new Set<() => void>()
+    const transport: SyncTransport = {
+      subscribe(_doc, onFrame) {
+        subs.add(onFrame)
+        return () => subs.delete(onFrame)
+      },
+      publish(_doc, frame, _from, opts) {
+        published.push({ frame, snap: opts?.snapshot === true })
+      },
+      async putBlob() {},
+      async getBlob() {
+        return null
+      },
+      async hasBlob() {
+        return false
+      },
+      onReconnect(cb) {
+        reconnectCbs.add(cb)
+        return () => reconnectCbs.delete(cb)
+      },
+    }
+    const provider = new EncryptedSyncProvider({ transport, workspaceKey: GK, reseedGraceMs: 50 })
+    const ha = await provider.openDoc('race-doc')
+    ha.ydoc.getText('body').insert(0, 'local-')
+    published.length = 0 // ignore the local delta and the initial open-seed schedule
+
+    // a peer's edit that the relay is ABOUT to replay
+    const remoteDoc = new Y.Doc()
+    remoteDoc.getText('body').insert(0, 'REMOTE-')
+    const remoteFrame = encryptFrame(key, Y.encodeStateAsUpdate(remoteDoc))
+
+    // reconnect: onReconnect fires synchronously (arms the DEFERRED re-seed); the replay lands a
+    // beat later but still BEFORE the 50ms grace elapses — so the snapshot must include it.
+    for (const cb of reconnectCbs) cb()
+    for (const s of subs) s(remoteFrame)
+
+    await new Promise((r) => setTimeout(r, 150))
+    const snap = published.find((p) => p.snap)
+    expect(snap, 'a compacting snapshot should fire after the grace').toBeTruthy()
+    const merged = new Y.Doc()
+    Y.applyUpdate(merged, decryptFrame(key, snap!.frame))
+    const text = merged.getText('body').toString()
+    expect(text).toContain('local-') // the reconnecting device's own edit
+    expect(text).toContain('REMOTE-') // and the peer's edit it merged from the replay — not clobbered
+
+    await ha.close()
   })
 
   it('encrypted blob round-trips through the transport (relay stores ciphertext)', async () => {

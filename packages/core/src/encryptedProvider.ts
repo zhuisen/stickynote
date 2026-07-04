@@ -21,6 +21,11 @@ import { perDocKey } from './workspaceKey.js'
 
 const FRAME_NONCE_LEN = 24
 const RELAY_ORIGIN = Symbol('stickynote.encrypted.relay')
+// Grace before a re-seed snapshot fires after (re)connect. The delay is load-bearing: it lets the
+// relay's replay of OTHER devices' state merge into this doc FIRST, so the compacting snapshot
+// reflects the MERGED state and can never drop a peer's concurrent edits from the relay's catch-up
+// log (cross-model review P1). Overridable per provider for fast tests.
+const DEFAULT_RESEED_GRACE_MS = 800
 
 function randomBytes(n: number): Uint8Array {
   const b = new Uint8Array(n)
@@ -53,11 +58,21 @@ export function decryptFrame(key: Uint8Array, frame: Uint8Array): Uint8Array {
 export interface SyncTransport {
   /** Join a doc's room: replays existing frames to `onFrame`, then streams new ones. Returns unsubscribe. */
   subscribe(docId: DocumentId, onFrame: (frame: Uint8Array) => void): () => void
-  /** Append a frame to the room log and fan it out to every subscriber EXCEPT `from` (echo guard). */
-  publish(docId: DocumentId, frame: Uint8Array, from: (frame: Uint8Array) => void): void
+  /**
+   * Append a frame to the room log and fan it out to every subscriber EXCEPT `from` (echo guard).
+   * `opts.snapshot` marks a full-state frame that SUPERSEDES the room's prior log (compaction) —
+   * the relay/transport keeps only it, bounding log growth and replay cost.
+   */
+  publish(docId: DocumentId, frame: Uint8Array, from: (frame: Uint8Array) => void, opts?: { snapshot?: boolean }): void
   putBlob(blobId: string, ciphertext: Uint8Array): Promise<void>
   getBlob(blobId: string): Promise<Uint8Array | null>
   hasBlob(blobId: string): Promise<boolean>
+  /**
+   * Register a callback fired after every (re)connect, so an open doc can re-seed a full-state
+   * snapshot — this heals a frame lost to a half-dead socket and seeds a freshly-restarted relay.
+   * Optional: in-process transports never disconnect, so they may omit it. Returns unregister.
+   */
+  onReconnect?(cb: () => void): () => void
 }
 
 /** Synchronous in-process transport for tests/dev — a per-doc append-only ciphertext log + blob map. */
@@ -81,9 +96,10 @@ export class InProcessTransport implements SyncTransport {
     return () => ch.subs.delete(onFrame)
   }
 
-  publish(docId: DocumentId, frame: Uint8Array, from: (f: Uint8Array) => void): void {
+  publish(docId: DocumentId, frame: Uint8Array, from: (f: Uint8Array) => void, opts?: { snapshot?: boolean }): void {
     const ch = this.channel(docId)
-    ch.log.push(frame)
+    if (opts?.snapshot) ch.log = [frame] // a snapshot supersedes the log (parity with the relay)
+    else ch.log.push(frame)
     for (const sub of ch.subs) if (sub !== from) sub(frame)
   }
 
@@ -107,15 +123,24 @@ class EncryptedDocHandle implements DocHandle {
   readonly ydoc = new Y.Doc()
   private readonly pending: Uint8Array[] = []
   private readonly unsubscribe: () => void
+  private readonly reconnectUnsub: (() => void) | null
   private readonly onLocalUpdate: (update: Uint8Array, origin: unknown) => void
   private readonly apply: (frame: Uint8Array) => void
+  // publish a compacting snapshot after this many local updates / bytes, to bound the room log and
+  // the replay cost (audit B6/B21). A snapshot is a full-state frame that supersedes the log.
+  private opsSincePublish = 0
+  private bytesSincePublish = 0
+  private reseedTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     readonly documentId: DocumentId,
     private readonly transport: SyncTransport,
     private readonly key: Uint8Array,
     private readonly rosterEpochAtOpen: number,
-    initialState?: Uint8Array,
+    initialState: Uint8Array | undefined,
+    private readonly snapshotEveryOps: number,
+    private readonly snapshotEveryBytes: number,
+    private readonly reseedGraceMs: number,
   ) {
     if (initialState) Y.applyUpdateV2(this.ydoc, initialState)
 
@@ -126,7 +151,13 @@ class EncryptedDocHandle implements DocHandle {
       } catch {
         return // undecryptable (wrong workspace key / tampered frame) — skip, never crash sync
       }
-      Y.applyUpdate(this.ydoc, update, RELAY_ORIGIN)
+      try {
+        Y.applyUpdate(this.ydoc, update, RELAY_ORIGIN)
+      } catch (e) {
+        // a decryptable-but-malformed update must not poison the doc or kill the subscription — it
+        // would otherwise re-throw on every reconnect replay, wedging sync for the room (audit B19).
+        console.error('[sync] skipped a malformed update:', e)
+      }
     }
     this.unsubscribe = this.transport.subscribe(documentId, this.apply)
 
@@ -134,8 +165,46 @@ class EncryptedDocHandle implements DocHandle {
       if (origin === RELAY_ORIGIN) return // relayed echo — do not re-publish (loop guard)
       this.pending.push(update)
       this.transport.publish(documentId, encryptFrame(this.key, update), this.apply)
+      this.opsSincePublish += 1
+      this.bytesSincePublish += update.length
+      if (this.opsSincePublish >= this.snapshotEveryOps || this.bytesSincePublish >= this.snapshotEveryBytes) {
+        this.publishSnapshot()
+      }
     }
     this.ydoc.on('update', this.onLocalUpdate)
+
+    // Re-seed a full-state snapshot after a GRACE delay on open and on every (re)connect. Deferring
+    // (rather than snapshotting synchronously in onopen) lets the relay's replay of other devices'
+    // state merge in FIRST, so the compacting snapshot reflects the MERGED state — it can't drop a
+    // peer's concurrent edits from the relay's catch-up log (review P1). It also heals a frame lost
+    // to a half-dead socket (audit B4) and re-seeds a relay that restarted empty. In-process
+    // transports never disconnect and omit onReconnect; the constructor schedule still seeds them.
+    this.reconnectUnsub = this.transport.onReconnect?.(() => this.scheduleReseed()) ?? null
+    this.scheduleReseed()
+  }
+
+  /** (Re)arm the deferred re-seed snapshot; a later reconnect resets the grace window. */
+  private scheduleReseed(): void {
+    if (this.reseedTimer) clearTimeout(this.reseedTimer)
+    this.reseedTimer = setTimeout(() => {
+      this.reseedTimer = null
+      this.publishSnapshot()
+    }, this.reseedGraceMs)
+  }
+
+  /** An empty Y.Doc serializes to a 2-byte update; anything longer carries real content. */
+  private hasContent(): boolean {
+    return Y.encodeStateAsUpdate(this.ydoc).length > 2
+  }
+
+  /** Publish a full-state snapshot (supersedes the room log). No-op for an empty doc. */
+  private publishSnapshot(): void {
+    if (!this.hasContent()) return
+    const full = Y.encodeStateAsUpdate(this.ydoc)
+    this.transport.publish(this.documentId, encryptFrame(this.key, full), this.apply, { snapshot: true })
+    this.opsSincePublish = 0
+    this.bytesSincePublish = 0
+    this.pending.length = 0 // the snapshot subsumes every prior local update (bounds pending — audit B20)
   }
 
   flushPending(): Uint8Array[] {
@@ -145,7 +214,7 @@ class EncryptedDocHandle implements DocHandle {
   exportState(): ProviderDocState {
     return {
       documentId: this.documentId,
-      cursor: new Uint8Array(0), // opaque; the room log replays full history on re-open
+      cursor: new Uint8Array(0), // opaque; the room log replays (bounded) history on re-open
       activeSnapshotId: null,
       pendingChanges: [...this.pending],
       rosterEpoch: this.rosterEpochAtOpen,
@@ -153,6 +222,11 @@ class EncryptedDocHandle implements DocHandle {
   }
 
   async close(): Promise<void> {
+    if (this.reseedTimer) {
+      clearTimeout(this.reseedTimer)
+      this.reseedTimer = null
+    }
+    this.reconnectUnsub?.()
     this.ydoc.off('update', this.onLocalUpdate)
     this.unsubscribe()
   }
@@ -165,6 +239,12 @@ export interface EncryptedProviderOpts {
   /** hex-encoded device public keys this device trusts (local roster gate). */
   authorizedSigners?: Iterable<string>
   rosterEpoch?: number
+  /** publish a compacting snapshot after this many local updates (default 150). */
+  snapshotEveryOps?: number
+  /** ...or after this many local update bytes (default 128 KiB). */
+  snapshotEveryBytes?: number
+  /** grace before the deferred re-seed snapshot fires after (re)connect (default 800ms; tests lower it). */
+  reseedGraceMs?: number
 }
 
 export class EncryptedSyncProvider implements SyncProvider {
@@ -172,12 +252,18 @@ export class EncryptedSyncProvider implements SyncProvider {
   private readonly workspaceKey: Uint8Array
   private readonly authorized: Set<string>
   private epoch: number
+  private readonly snapshotEveryOps: number
+  private readonly snapshotEveryBytes: number
+  private readonly reseedGraceMs: number
 
   constructor(opts: EncryptedProviderOpts) {
     this.transport = opts.transport
     this.workspaceKey = opts.workspaceKey
     this.authorized = new Set(opts.authorizedSigners ?? [])
     this.epoch = opts.rosterEpoch ?? 1
+    this.snapshotEveryOps = opts.snapshotEveryOps ?? 150
+    this.snapshotEveryBytes = opts.snapshotEveryBytes ?? 128 * 1024
+    this.reseedGraceMs = opts.reseedGraceMs ?? DEFAULT_RESEED_GRACE_MS
   }
 
   async openDoc(
@@ -190,6 +276,9 @@ export class EncryptedSyncProvider implements SyncProvider {
       perDocKey(this.workspaceKey, documentId),
       this.epoch,
       opts?.initialState,
+      this.snapshotEveryOps,
+      this.snapshotEveryBytes,
+      this.reseedGraceMs,
     )
   }
 

@@ -7,9 +7,12 @@ import type { DocumentId } from './syncProvider.js'
  * GLOBAL `WebSocket` (present in the webview and in Node ≥ 22), so core stays free of a
  * `ws` client dependency. Frames and blobs on the wire are opaque ciphertext.
  *
- * Offline-tolerant: frames published while disconnected are buffered per room and flushed
- * on reconnect; on (re)subscribe the relay replays the room's frame log, so a device that
- * was offline catches up. The relay is a dumb cache+broadcast — never a key holder.
+ * Offline-tolerant: frames published while disconnected are buffered per room and flushed on
+ * reconnect; on (re)subscribe the relay replays the room's (compacted) frame log. On every
+ * reconnect it also fires the `onReconnect` callbacks, which re-seed a full-state snapshot per
+ * doc — this heals any frame that was lost into a HALF-DEAD socket (a send() that "succeeded"
+ * into a zombie connection before the OS surfaced the drop — audit B4). The relay is a dumb
+ * cache+broadcast — never a key holder; the token is sent as an auth message, not in the URL.
  */
 
 // minimal structural WebSocket type (avoids DOM-vs-Node lib clashes; both satisfy it)
@@ -26,6 +29,7 @@ interface WebSocketCtor {
   new (url: string): WebSocketLike
 }
 const OPEN = 1
+const MAX_BACKOFF_MS = 30000
 
 function b64encode(bytes: Uint8Array): string {
   let bin = ''
@@ -41,7 +45,16 @@ function b64decode(s: string): Uint8Array {
 
 interface Room {
   subs: Set<(f: Uint8Array) => void>
-  outbox: Uint8Array[] // frames published while offline, flushed on (re)connect
+  // Frames published while offline, flushed on reconnect. ALWAYS re-sent as plain {t:'frame'}
+  // (append), never as a compacting {t:'snapshot'} — at flush time this device hasn't yet merged
+  // the relay's replay, so compacting here could drop a peer's edits (review P1). A full-state
+  // snapshot buffered offline is still valid appended data; the deferred re-seed compacts later.
+  outbox: Uint8Array[]
+}
+
+interface BlobWaiter {
+  resolve: (v: Uint8Array | null) => void
+  timer: ReturnType<typeof setTimeout>
 }
 
 export type WsStatus = 'connecting' | 'online' | 'offline'
@@ -53,7 +66,7 @@ export interface WsTransportOpts {
   token?: string
   /** override the WebSocket constructor (tests/Node); defaults to the global WebSocket */
   WebSocketImpl?: WebSocketCtor
-  /** reconnect backoff in ms (default 1000) */
+  /** base reconnect backoff in ms (default 1000); grows exponentially with jitter up to 30s */
   reconnectMs?: number
   /** connection status callback (for a UI indicator) */
   onStatus?: (s: WsStatus) => void
@@ -64,36 +77,39 @@ export class WebSocketTransport implements SyncTransport {
   private readonly rooms = new Map<DocumentId, Room>()
   private closed = false
   private readonly WS: WebSocketCtor
-  private readonly reconnectMs: number
-  // multiple getBlob(sameId) in flight all get resolved together; never overwrite/lose a waiter
-  private readonly blobReq = new Map<string, Array<(v: Uint8Array | null) => void>>()
+  private readonly reconnectBaseMs: number
+  private retries = 0
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  // multiple getBlob(sameId) in flight all resolve together; each has its OWN timeout so a stale
+  // one can never null out a concurrent/re-requested waiter (audit B18)
+  private readonly blobReq = new Map<string, BlobWaiter[]>()
   private readonly blobOutbox: Array<{ blobId: string; b64: string }> = [] // putBlob buffered while offline
+  private readonly reconnectCbs = new Set<() => void>()
 
   constructor(private readonly opts: WsTransportOpts) {
     this.WS = opts.WebSocketImpl ?? (globalThis as unknown as { WebSocket: WebSocketCtor }).WebSocket
-    this.reconnectMs = opts.reconnectMs ?? 1000
+    this.reconnectBaseMs = opts.reconnectMs ?? 1000
     this.connect()
-  }
-
-  private endpoint(): string {
-    return this.opts.token ? `${this.opts.url}?token=${encodeURIComponent(this.opts.token)}` : this.opts.url
   }
 
   private connect(): void {
     if (this.closed) return
     this.opts.onStatus?.('connecting')
-    const ws = new this.WS(this.endpoint())
+    const ws = new this.WS(this.opts.url) // token is sent as an auth message, NOT in the URL (B24)
     this.ws = ws
     ws.onopen = (): void => {
+      this.retries = 0
       this.opts.onStatus?.('online')
+      if (this.opts.token) this.send({ t: 'auth', token: this.opts.token }) // authorize before anything else
       for (const [doc, room] of this.rooms) {
         this.send({ t: 'sub', doc })
-        for (const f of room.outbox) this.send({ t: 'frame', doc, b64: b64encode(f) })
+        for (const f of room.outbox) this.send({ t: 'frame', doc, b64: b64encode(f) }) // append, never compact
         room.outbox.length = 0
       }
       for (const b of this.blobOutbox) this.send({ t: 'putBlob', blobId: b.blobId, b64: b.b64 }) // flush offline blobs
       this.blobOutbox.length = 0
       for (const id of this.blobReq.keys()) this.send({ t: 'getBlob', blobId: id }) // re-request after a reconnect
+      for (const cb of this.reconnectCbs) cb() // re-seed full-state snapshots (heals half-dead-socket loss — B4)
     }
     ws.onmessage = (ev): void => {
       const raw = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer)
@@ -119,7 +135,12 @@ export class WebSocketTransport implements SyncTransport {
       // each has its own 10s timeout backstop. Only a permanent close() drains them (review P1-b).
       if (!this.closed) {
         this.opts.onStatus?.('offline')
-        setTimeout(() => this.connect(), this.reconnectMs)
+        // exponential backoff + jitter so N windows don't reconnect in lockstep and hammer the relay
+        // (thundering herd) the instant Wi-Fi returns (audit B33)
+        const backoff = Math.min(MAX_BACKOFF_MS, this.reconnectBaseMs * 2 ** this.retries)
+        const delay = backoff + Math.floor(Math.random() * this.reconnectBaseMs)
+        this.retries += 1
+        this.reconnectTimer = setTimeout(() => this.connect(), delay)
       }
     }
     ws.onerror = (): void => {
@@ -148,23 +169,32 @@ export class WebSocketTransport implements SyncTransport {
     const room = this.ensureRoom(docId)
     const fresh = room.subs.size === 0
     room.subs.add(onFrame)
-    if (fresh) this.send({ t: 'sub', doc: docId }) // relay replays the room log on sub
+    if (fresh) this.send({ t: 'sub', doc: docId }) // relay replays the (compacted) room log on sub
     return () => {
       room.subs.delete(onFrame)
     }
   }
 
-  publish(docId: DocumentId, frame: Uint8Array, from: (f: Uint8Array) => void): void {
+  publish(docId: DocumentId, frame: Uint8Array, from: (f: Uint8Array) => void, opts?: { snapshot?: boolean }): void {
     const room = this.ensureRoom(docId)
     for (const s of room.subs) if (s !== from) s(frame) // same-process fan-out (echo guard)
-    if (!this.send({ t: 'frame', doc: docId, b64: b64encode(frame) })) room.outbox.push(frame) // buffer if offline
+    const wire = opts?.snapshot ? { t: 'snapshot', doc: docId, b64: b64encode(frame) } : { t: 'frame', doc: docId, b64: b64encode(frame) }
+    if (!this.send(wire)) room.outbox.push(frame) // buffer if offline; re-sent as a plain frame on reconnect
+  }
+
+  onReconnect(cb: () => void): () => void {
+    this.reconnectCbs.add(cb)
+    return () => this.reconnectCbs.delete(cb)
   }
 
   private resolveBlob(blobId: string, value: Uint8Array | null): void {
     const waiters = this.blobReq.get(blobId)
     if (!waiters) return
     this.blobReq.delete(blobId)
-    for (const w of waiters) w(value)
+    for (const w of waiters) {
+      clearTimeout(w.timer)
+      w.resolve(value)
+    }
   }
   private drainBlobReq(): void {
     for (const id of [...this.blobReq.keys()]) this.resolveBlob(id, null)
@@ -177,10 +207,21 @@ export class WebSocketTransport implements SyncTransport {
   getBlob(blobId: string): Promise<Uint8Array | null> {
     return new Promise((resolve) => {
       const waiters = this.blobReq.get(blobId) ?? []
-      waiters.push(resolve)
+      const timer = setTimeout(() => {
+        // time out ONLY this waiter — leave any concurrent / reconnect-re-requested waiters intact
+        const arr = this.blobReq.get(blobId)
+        if (arr) {
+          const idx = arr.findIndex((w) => w.timer === timer)
+          if (idx >= 0) arr.splice(idx, 1)
+          if (arr.length === 0) this.blobReq.delete(blobId)
+        }
+        resolve(null)
+      }, 10000)
+      waiters.push({ resolve, timer })
       this.blobReq.set(blobId, waiters)
-      setTimeout(() => this.resolveBlob(blobId, null), 10000) // never hang (no-op if already resolved)
-      if (!this.send({ t: 'getBlob', blobId })) this.resolveBlob(blobId, null)
+      // if offline, KEEP the waiter queued (onopen re-requests every pending getBlob; the 10s timer
+      // is the backstop). Resolving null here would drop a waiter the reconnect means to serve (B18).
+      this.send({ t: 'getBlob', blobId })
     })
   }
   async hasBlob(blobId: string): Promise<boolean> {
@@ -189,6 +230,10 @@ export class WebSocketTransport implements SyncTransport {
 
   close(): void {
     this.closed = true
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     this.drainBlobReq()
     this.ws?.close()
     this.ws = null
