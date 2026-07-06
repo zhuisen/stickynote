@@ -2,7 +2,7 @@
 
 Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Apple-Stickies-style floating desktop notes, built on Tauri 2 + Tiptap + Yjs. Notes live as CRDT documents on disk; images are encrypted at rest. Each note is its own borderless, always-on-top desktop window.
 
-> Status: **0.1.0 (alpha)** — macOS is the primary build today; Windows builds via CI (see [Building installers](#building-installers)).
+> Status: **0.4.0** — macOS + Windows installers via CI (see [Building installers](#building-installers)). Cross-device end-to-end-encrypted sync is built in (see [Sync](#sync)).
 
 ## Features
 
@@ -28,6 +28,11 @@ Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Appl
 **Storage**
 - Local-first: per-note Yjs doc + JSON manifest, atomic writes (temp + fsync + rename)
 - Content-addressed, E2EE-enveloped image blobs (XChaCha20-Poly1305) · durable delete + orphan-blob GC
+
+**Sync**
+- Off by default; open ⚙ → 同步设置. One device fills the relay URL (defaults to `wss://sync.doushutangmu.com`) + token, taps「生成匹配码」to copy a pairing code (relay + token + workspace key); the other device pastes it →同步.
+- End-to-end encrypted: each note's updates are sealed with a per-doc XChaCha20-Poly1305 key derived from the workspace key; the relay is a dumb, zero-knowledge broadcast + blob stash that only ever sees ciphertext. It compacts per-doc logs via client snapshots, persists to disk, and re-seeds on reconnect.
+- Self-hosting the relay: `pnpm --filter @stickynote/relay bundle` → run `dist/relay.cjs` with `PORT`, `RELAY_TOKEN`, and `RELAY_DATA_DIR` set (put it behind TLS for `wss://`).
 
 ## Architecture
 

@@ -85,7 +85,8 @@ app.innerHTML = `
     <div class="mgr-foot" id="foot"></div>
     <div id="syncpanel" class="syncpanel" hidden>
       <div class="sp-title">同步设置 <button id="sp-close" class="sp-x" title="关闭">×</button></div>
-      <input id="sp-url" class="sp-input" placeholder="relay 地址（ws://127.0.0.1:8787 或 wss://…）" />
+      <input id="sp-url" class="sp-input" placeholder="relay 地址（wss://sync.doushutangmu.com）" />
+      <input id="sp-token" class="sp-input" type="password" placeholder="relay 令牌（token，留空 = 无鉴权）" autocomplete="off" />
       <button id="sp-gen" class="sp-save">📋 生成匹配码（复制到剪贴板）</button>
       <div class="sp-or">—— 或 ——</div>
       <input id="sp-code" class="sp-input" placeholder="粘贴对方的匹配码（sn1:…）" />
@@ -523,7 +524,7 @@ onSyncStatus((s: SyncStatus) => {
   dot.dataset.s = s
   dot.title = SYNC_TITLES[s] ?? s
 })
-const DEFAULT_RELAY = 'ws://127.0.0.1:8787'
+const DEFAULT_RELAY = 'wss://sync.doushutangmu.com'
 function spHint(t: string): void {
   $('#sp-hint').textContent = t
 }
@@ -550,8 +551,9 @@ $('#settings').addEventListener('click', () => {
   }
   void loadSyncConfig().then((cfg) => {
     ;($('#sp-url') as HTMLInputElement).value = cfg?.relayUrl || DEFAULT_RELAY
+    ;($('#sp-token') as HTMLInputElement).value = cfg?.token ?? ''
     ;($('#sp-code') as HTMLInputElement).value = ''
-    spHint(cfg?.enabled ? '同步已开启。点「生成匹配码」可复制给另一台。' : '一台点「生成匹配码」复制，另一台粘贴进来即可同步。')
+    spHint(cfg?.enabled ? '同步已开启。点「生成匹配码」可复制给另一台。' : '填 relay 地址 + 令牌，点「生成匹配码」复制，另一台粘贴即可同步。')
     panel.hidden = false
   })
 })
@@ -562,10 +564,10 @@ $('#sp-close').addEventListener('click', () => {
 $('#sp-gen').addEventListener('click', () => {
   void (async () => {
     const relayUrl = ($('#sp-url') as HTMLInputElement).value.trim() || DEFAULT_RELAY
+    const token = ($('#sp-token') as HTMLInputElement).value.trim() // the relay's shared token — rides inside the pairing code, not baked into the app
     const cur = await loadSyncConfig()
     // reuse the existing key ONLY if it's a random key — never re-propagate an old weak passphrase (P2-b)
     const workspaceKey = cur?.workspaceKey && isRandomWorkspaceKey(cur.workspaceKey) ? cur.workspaceKey : randomWorkspaceKey()
-    const token = cur?.token ?? ''
     if (!(await applySyncConfig({ enabled: true, relayUrl, token, workspaceKey }))) return
     const code = encodePairingCode({ r: relayUrl, t: token, k: workspaceKey })
     try {
@@ -586,6 +588,7 @@ $('#sp-paste').addEventListener('click', () => {
     }
     if (!(await applySyncConfig({ enabled: true, relayUrl: p.r, token: p.t, workspaceKey: p.k }))) return
     ;($('#sp-url') as HTMLInputElement).value = p.r
+    ;($('#sp-token') as HTMLInputElement).value = p.t // surface the token the code carried
     spHint('✅ 已加入对方的工作区，正在同步')
   })()
 })

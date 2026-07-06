@@ -2,7 +2,7 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
-## [Unreleased]
+## [0.4.0] — 2026-07-06
 
 ### Changed
 - **Sync protocol hardening** (audit `docs/AUDIT_20260704.md` §5 P1 family, cross-reviewed) — one coherent mechanism replaces an unbounded, non-durable relay log:
@@ -14,6 +14,7 @@ All notable changes to stickynote are documented here. Format follows [Keep a Ch
   - **Deploy note**: the relay must be redeployed to 0.4.0 **before** clients update — the token moved off the URL, and an old relay with a token set would reject a new (URL-tokenless) client. New relays still accept the old URL-token for a smooth transition.
 
 ### New
+- **Cross-device sync is turnkey** — the default relay points at the hosted `wss://sync.doushutangmu.com` endpoint (E2EE; the relay only ever sees ciphertext), and the sync panel gained a relay-token field so one device fills the relay + token once and the「生成匹配码」pairing code carries them (relay URL + token + workspace key) to the other device. No token is baked into the app.
 - **Windows parity batch** (audit `docs/AUDIT_20260704.md` §4):
   - Per-window opacity on Windows (`WS_EX_LAYERED` + `SetLayeredWindowAttributes`) — global fade `Alt+H`/`Alt+S`, 半透明 toggle, 透明度 levels and per-note restore now work.
   - Windows global shortcut for new note is now **`Alt+N`** (was Ctrl+Shift+N, which clashed with Chrome/Edge incognito).
