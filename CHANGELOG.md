@@ -2,6 +2,21 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [Unreleased]
+
+### Fixed
+- **Dev builds no longer touch installed-app data** — a dev/test launch (`STICKYNOTE_DEV_DATA=1`) uses a separate `stickynote-dev/` data dir, so rebuilding the app for testing can't move your notes, positions, or sync config. Real builds always use the stable `stickynote/` dir, so a version update never loses data.
+- **Remaining audit bug batch** (`docs/AUDIT_20260704.md` P2/P3):
+  - Note windows no longer resurrect on restart if you close them during the first second of load; the close/quit handlers register before the slow content load and gate the save until the note's bytes are applied (B8). Blob preloading is parallelized.
+  - Folded notes persist their dragged position, and the tray-quit path flushes geometry (B9); folding a note shrunk to the 20px minimum no longer makes it un-expandable (B29).
+  - Body-only edits now bump the "recently edited" timestamp so the manager order and synced index don't freeze (B15).
+  - Copying text keeps `Shift+Enter` line breaks instead of concatenating the lines (B12).
+  - Deleting a note can't be resurrected by a stale in-flight manifest save — all manifest writes are serialized (B13); a window-destroy race no longer aborts the delete (B17).
+  - Cross-device rename/recolor mirrors the authoritative synced index instead of comparing skewed device wall-clocks, which could permanently ignore a peer's change (B16).
+  - Inserting an image that fails to save, or is over ~6 MB, now shows an error instead of silently doing nothing (B28); a failed save-on-quit surfaces a message instead of being swallowed (B11).
+  - 全部折叠/全部展开 no longer leaves a note in a mixed state if it was mid-fold (B27); concurrent sync-config changes are single-flighted (B30); pairing into a workspace drops the throwaway welcome note so it isn't duplicated (B31).
+  - Durability: `atomic_write` fsyncs the parent directory so a save survives power loss (B25). Sync internals: a second subscriber to a room gets history (B32); persisted-but-unacked local changes are resumed on re-open instead of dropped (B34).
+
 ## [0.4.0] — 2026-07-06
 
 ### Changed

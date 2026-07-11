@@ -102,11 +102,26 @@ const $ = <T extends HTMLElement>(s: string): T => app.querySelector<T>(s)!
 $('#foot').textContent = PERSISTENT ? '💾 本地持久化 · 拖便签到桌面任意处' : '🌐 浏览器预览（无窗口/持久化）'
 
 let saveTimer = 0
+// Every manifest write goes through ONE serialized chain that always persists the CURRENT `manifest`.
+// This stops a debounced persist() from interleaving with a structural delete and writing a stale
+// array back to disk (which resurrected a just-deleted note as a file-less ghost — audit B13).
+let manifestChain: Promise<unknown> = Promise.resolve()
+function writeManifest(): Promise<boolean> {
+  const p = manifestChain.then(async () => {
+    try {
+      await saveManifest(manifest)
+      return true
+    } catch (e: unknown) {
+      console.error('[manifest]', e)
+      return false
+    }
+  })
+  manifestChain = p.catch(() => {})
+  return p
+}
 function persist(): void {
   window.clearTimeout(saveTimer)
-  saveTimer = window.setTimeout(() => {
-    void saveManifest(manifest).catch((e: unknown) => console.error('[manifest]', e))
-  }, 300)
+  saveTimer = window.setTimeout(() => void writeManifest(), 300)
 }
 function find(id: string): NoteMeta | undefined {
   return manifest.find((m) => m.id === id)
@@ -206,8 +221,12 @@ async function openSticky(m: NoteMeta): Promise<void> {
   window.setTimeout(done, 3000) // safety: never leak the in-flight lock
 }
 
-async function createSticky(seed?: (doc: Y.Doc) => void): Promise<void> {
-  const id = newNoteId()
+// deterministic id for the first-run welcome note: if two fresh installs each seed one and then
+// pair, sharing the id lets the CRDT index merge them into a single entry instead of two (audit B31).
+const WELCOME_ID = 'facade00-0000-7000-8000-000000000001'
+
+async function createSticky(seed?: (doc: Y.Doc) => void, fixedId?: string): Promise<void> {
+  const id = fixedId ?? newNoteId()
   if (seed) {
     const doc = createNoteDoc()
     seed(doc)
@@ -245,19 +264,22 @@ async function createSticky(seed?: (doc: Y.Doc) => void): Promise<void> {
 async function removeNote(id: string): Promise<void> {
   tombstoneInIndex(id) // soft-delete in the synced index so the delete propagates (no-op when off)
   const w = await WebviewWindow.getByLabel(`sticky-${id}`)
-  if (w) await w.destroy()
-  // Durable removal BEFORE unlinking content: save the manifest WITHOUT the note first; only
-  // commit the in-memory removal + unlink the file if that write persisted (cross-model review
-  // P1-1 — a failed manifest write must never destroy the note's content file).
-  const next = manifest.filter((m) => m.id !== id)
+  // the sticky may be racing its own ⌘W destroy — a rejected destroy() must not abort the removal
+  // and leave the note alive in the list (audit B17)
+  if (w) await w.destroy().catch((e: unknown) => console.error('[removeNote] destroy race:', e))
+  // reflect the removal in-memory IMMEDIATELY so a concurrent persist can't write the note back
+  // (B13); the serialized writeManifest() then persists WITHOUT the note. Only unlink the file if
+  // that write succeeded, else roll the in-memory removal back (P1-1: never lose the content file).
+  const prev = manifest
+  manifest = manifest.filter((m) => m.id !== id)
   window.clearTimeout(saveTimer)
-  try {
-    await saveManifest(next)
-  } catch (e: unknown) {
-    console.error('[removeNote] manifest save failed — keeping the note file:', e)
+  if (!(await writeManifest())) {
+    console.error('[removeNote] manifest save failed — restoring the note')
+    manifest = prev
+    renderList()
+    void writeManifest()
     return
   }
-  manifest = next
   await deleteNoteFile(id)
   renderList()
   void gcBlobs() // reclaim image blobs no longer referenced by any note
@@ -320,6 +342,7 @@ let indexUpdateListener: (() => void) | null = null
 let reconciling = false
 let reconcilePending = false
 let syncIndexSaveTimer = 0
+let syncGeneration = 0 // bumped per startIndexSync; a stale interleaved run aborts (audit B30)
 
 // NB: never writes `deleted` — only tombstoneNote() ever sets it (so seeding can't resurrect a
 // remotely-deleted note). Absent `deleted` defaults to live in indexDoc (cross-model review P0-1).
@@ -389,14 +412,21 @@ async function reconcileOnce(): Promise<void> {
         updatedAt: meta.updatedAt || Date.now(),
       })
       changed = true
-    } else if ((meta.updatedAt || 0) > m.updatedAt && (meta.title !== m.title || meta.color !== m.color)) {
-      // adopt the index's title+color TOGETHER only when it is strictly newer — never roll a local
-      // edit back to a stale remote tuple (cross-model review P1-2). Local-newer stays; mergeMeta /
-      // the seed loop already push local changes up to the index.
-      m.title = meta.title || m.title
-      m.color = meta.color || m.color
-      m.updatedAt = meta.updatedAt
-      changed = true
+    } else {
+      // the index is the AUTHORITATIVE shared-metadata source, already CRDT-resolved across devices
+      // (concurrent renames converge by Yjs clock, and every local edit is pushed up via mergeMeta),
+      // so MIRROR it directly. The old wall-clock gate mis-fired on skewed device clocks: a fast-
+      // clock device permanently ignored a peer's rename and re-seeded the stale value on restart
+      // (audit B16). No write-back here → no loop.
+      const nt = meta.title || m.title
+      const nc = meta.color || m.color
+      const nu = meta.updatedAt || m.updatedAt
+      if (nt !== m.title || nc !== m.color || nu !== m.updatedAt) {
+        m.title = nt
+        m.color = nc
+        m.updatedAt = nu
+        changed = true
+      }
     }
   }
   if (changed) {
@@ -408,22 +438,26 @@ async function reconcileOnce(): Promise<void> {
 /** Remove a note locally WITHOUT tombstoning the index (applying a remote tombstone). */
 async function removeNoteLocal(id: string): Promise<void> {
   const w = await WebviewWindow.getByLabel(`sticky-${id}`)
-  if (w) await w.destroy()
-  const next = manifest.filter((m) => m.id !== id)
+  if (w) await w.destroy().catch((e: unknown) => console.error('[removeNoteLocal] destroy race:', e)) // B17
+  const prev = manifest
+  manifest = manifest.filter((m) => m.id !== id) // reflect removal immediately (B13)
   window.clearTimeout(saveTimer)
-  try {
-    await saveManifest(next) // P1-1: keep the content file if this write fails (reconcile retries)
-  } catch (e: unknown) {
-    console.error('[removeNoteLocal] manifest save failed — keeping the note file:', e)
+  if (!(await writeManifest())) {
+    // P1-1: keep the content file if this write fails (reconcile retries); roll back in-memory
+    console.error('[removeNoteLocal] manifest save failed — restoring the note')
+    manifest = prev
+    void writeManifest()
     return
   }
-  manifest = next
   await deleteNoteFile(id)
   void gcBlobs() // P2-1: reclaim the deleted note's orphan image blobs
 }
 
 /** Start (or restart) the synced index doc from the current config. */
 async function startIndexSync(cfg: SyncConfig | null): Promise<void> {
+  // singleflight: a rapid second applySyncConfig (double-click generate/paste) must not interleave
+  // its teardown/seed with ours and seed into the wrong workspace's index or leak a listener (B30).
+  const gen = ++syncGeneration
   if (indexDoc && indexUpdateListener) indexDoc.off('update', indexUpdateListener) // P1-6: no leaked listener
   indexUpdateListener = null
   await indexHandle?.close()
@@ -432,8 +466,14 @@ async function startIndexSync(cfg: SyncConfig | null): Promise<void> {
   if (!startSync(cfg)) return
   const name = syncIndexDocId()
   const persisted = await loadSyncIndex(name)
-  indexHandle = await openSyncedDoc(name) // NO initialState — apply persisted below so it PUBLISHES
-  if (!indexHandle) return
+  if (gen !== syncGeneration) return // a newer startIndexSync superseded us
+  const handle = await openSyncedDoc(name) // NO initialState — apply persisted below so it PUBLISHES
+  if (gen !== syncGeneration) {
+    await handle?.close() // superseded while opening — don't leak this handle/listener
+    return
+  }
+  if (!handle) return
+  indexHandle = handle
   const dx = indexHandle.ydoc
   indexDoc = dx
   // P0-2: apply the persisted index AFTER open so it's published to the relay — this flushes any
@@ -586,6 +626,9 @@ $('#sp-paste').addEventListener('click', () => {
       spHint('❌ 匹配码无效，请确认完整粘贴（sn1:… 开头）')
       return
     }
+    // joining someone else's workspace: if our ONLY note is the throwaway first-run welcome, drop it
+    // BEFORE syncing so it doesn't propagate a duplicate into the shared workspace (audit B31)
+    if (manifest.length === 1 && manifest[0]!.id === WELCOME_ID) await removeNoteLocal(WELCOME_ID)
     if (!(await applySyncConfig({ enabled: true, relayUrl: p.r, token: p.t, workspaceKey: p.k }))) return
     ;($('#sp-url') as HTMLInputElement).value = p.r
     ;($('#sp-token') as HTMLInputElement).value = p.t // surface the token the code carried
@@ -645,5 +688,5 @@ if (manifest.length === 0 && PERSISTENT && !bootCfg?.enabled) {
     appendParagraph(doc, '欢迎！这是一张桌面便签 🗒️')
     appendParagraph(doc, '拖顶栏移到桌面任意处 · 左上色块换色 · ✕ 收起 · 重开回原位')
     appendTaskItem(doc, '在「便签」窗口里新建更多', false)
-  })
+  }, WELCOME_ID)
 }

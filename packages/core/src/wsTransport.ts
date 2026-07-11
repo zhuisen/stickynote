@@ -167,9 +167,11 @@ export class WebSocketTransport implements SyncTransport {
 
   subscribe(docId: DocumentId, onFrame: (frame: Uint8Array) => void): () => void {
     const room = this.ensureRoom(docId)
-    const fresh = room.subs.size === 0
     room.subs.add(onFrame)
-    if (fresh) this.send({ t: 'sub', doc: docId }) // relay replays the (compacted) room log on sub
+    // always request a replay — a SECOND subscriber to the same room must also receive history, not
+    // only the first (audit B32). The relay's replay is idempotent (Yjs dedups re-applied updates),
+    // so a redundant sub for an already-joined room is harmless.
+    this.send({ t: 'sub', doc: docId })
     return () => {
       room.subs.delete(onFrame)
     }

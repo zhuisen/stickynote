@@ -90,6 +90,7 @@ let expandedH = 0
 let suppressGeom = false
 let onTop = startOnTop
 let alpha = startAlpha
+let booted = false // true once the on-disk note bytes are applied; gates saves during the boot window (B8)
 
 const root = document.querySelector<HTMLDivElement>('#sticky')!
 root.innerHTML = `
@@ -179,6 +180,44 @@ if (startCollapsed) {
 }
 
 async function boot(): Promise<void> {
+  // (B8) Register close + tray-quit EARLY — before the slow loads below — so clicking ✕ or quitting
+  // during the boot window still flushes and reports the window closed, instead of destroying it
+  // with no EV_CLOSED (which left the manifest open:true → the note RESURRECTED on restart). The
+  // `booted` guard makes the note-save a NO-OP until the on-disk bytes are applied, so an early
+  // close can never overwrite the real note with the still-empty doc.
+  void win.onCloseRequested(async (e) => {
+    e.preventDefault()
+    if (booted) {
+      try {
+        await saveNote(noteId, Y.encodeStateAsUpdate(doc)) // finish the write before destroy (P0-1/P1-C)
+      } catch (err: unknown) {
+        console.error('[close save]', err)
+        await message('保存失败，便签未关闭（请检查磁盘）。', { title: '保存失败', kind: 'error' })
+        return // P1-C: don't destroy on save failure → no data loss
+      }
+    }
+    await flushGeometry() // P1-B/B9: push the real (possibly folded) position before closing
+    await emit(EV_CLOSED, { id: noteId }) // P0-B: await so destroy() can't drop the close event
+    await syncHandle?.close()
+    teardownSync() // close this window's relay connection
+    await win.destroy()
+  })
+  // tray「退出」flush hook (P0-2/P0-A): persist this note + geometry, then ack the quit handshake
+  void listen('app:quit', async () => {
+    if (booted) {
+      try {
+        await saveNote(noteId, Y.encodeStateAsUpdate(doc))
+      } catch (err: unknown) {
+        console.error('[quit save]', err)
+        await message('退出前保存失败（请检查磁盘）。', { title: '保存失败', kind: 'error' }) // B11: don't swallow silently
+      }
+    }
+    await flushGeometry() // B9: the folded position was never flushed on tray-quit
+    await syncHandle?.close() // P1-9: detach the doc's update sub before nulling the transport
+    teardownSync()
+    await flushAck()
+  })
+
   const saved = await loadNote(noteId)
   // sync (additive): if configured, bind the editor to a SYNCED doc; else local-only (unchanged).
   startSync(await loadSyncConfig())
@@ -193,13 +232,17 @@ async function boot(): Promise<void> {
       /* corrupt note — open empty rather than refuse */
     }
   }
-  for (const ref of collectBlobRefs(doc)) {
-    const ct = await getBlob(ref.blobId)
-    if (ct && verifyBlobId(ref.blobId, ct)) {
-      blobCache.set(ref.blobId, ct)
-      void syncPutBlob(ref.blobId, ct).catch(() => {}) // backfill local images to the relay (P1-a; no-op when off)
-    }
-  }
+  // preload local blobs in PARALLEL (was serial per-blob IPC — a multi-image note took seconds,
+  // widening the boot window the early close/quit guard now covers — audit B8)
+  await Promise.all(
+    collectBlobRefs(doc).map(async (ref) => {
+      const ct = await getBlob(ref.blobId)
+      if (ct && verifyBlobId(ref.blobId, ct)) {
+        blobCache.set(ref.blobId, ct)
+        void syncPutBlob(ref.blobId, ct).catch(() => {}) // backfill local images to the relay (P1-a; no-op when off)
+      }
+    }),
+  )
   editor = new Editor({
     element: $('#edit'),
     extensions: [
@@ -220,8 +263,10 @@ async function boot(): Promise<void> {
     autofocus: 'end',
     editorProps: {
       // copy paragraphs joined by a SINGLE newline, not the ProseMirror default \n\n — otherwise
-      // every Enter-separated line gets a blank line between it when pasted elsewhere
-      clipboardTextSerializer: (slice) => slice.content.textBetween(0, slice.content.size, '\n'),
+      // every Enter-separated line gets a blank line between it when pasted elsewhere. The leafText
+      // fn keeps Shift+Enter (hardBreak) as a newline instead of dropping it (audit B12).
+      clipboardTextSerializer: (slice) =>
+        slice.content.textBetween(0, slice.content.size, '\n', (leaf) => (leaf.type.name === 'hardBreak' ? '\n' : '')),
     },
   })
   lastTitle = deriveTitle(doc)
@@ -231,6 +276,9 @@ async function boot(): Promise<void> {
 
   const save = debounce(() => {
     void saveNote(noteId, Y.encodeStateAsUpdate(doc)).catch((e: unknown) => console.error('[save]', e))
+    // bump updatedAt on ANY edit — not just first-line/title changes — so the manager's "recently
+    // edited" order and the synced index timestamp don't freeze on body-only edits (audit B15)
+    void emit(EV_META, { id: noteId, patch: { updatedAt: Date.now() } })
   }, 400)
   doc.on('update', save)
   // derive the title off the keystroke path (full-body serialize is too heavy per-key → typing lag)
@@ -279,21 +327,20 @@ async function boot(): Promise<void> {
   })
 
   const reportGeom = debounce(async () => {
-    if (suppressGeom || collapsed) return
+    if (suppressGeom) return
     // read the scale factor FRESH each report — on mixed-DPI Windows setups (150% laptop +
     // 100% external) a boot-time snapshot would misconvert after the note moves monitors
     const sf = await win.scaleFactor()
     const pos = await win.outerPosition()
-    const size = await win.outerSize()
-    void emit(EV_META, {
-      id: noteId,
-      patch: {
-        x: Math.round(pos.x / sf),
-        y: Math.round(pos.y / sf),
-        w: Math.round(size.width / sf),
-        h: Math.round(size.height / sf),
-      },
-    })
+    const patch: Record<string, number> = { x: Math.round(pos.x / sf), y: Math.round(pos.y / sf) }
+    // while folded, persist x/y so a folded drag survives (B9) but NOT h — the strip is 20px and
+    // the manifest must keep the expanded height (w is unchanged by folding, safe to report).
+    if (!collapsed) {
+      const size = await win.outerSize()
+      patch.w = Math.round(size.width / sf)
+      patch.h = Math.round(size.height / sf)
+    }
+    void emit(EV_META, { id: noteId, patch })
   }, 350)
   void win.onMoved(reportGeom)
   void win.onResized(() => {
@@ -301,45 +348,7 @@ async function boot(): Promise<void> {
     reportGeom()
   })
 
-  void win.onCloseRequested(async (e) => {
-    e.preventDefault()
-    try {
-      await saveNote(noteId, Y.encodeStateAsUpdate(doc)) // finish the write before destroy (P0-1/P1-C)
-    } catch (err: unknown) {
-      console.error('[close save]', err)
-      // P1-C: don't destroy on save failure → no data loss
-      await message('保存失败，便签未关闭（请检查磁盘）。', { title: '保存失败', kind: 'error' })
-      return
-    }
-    if (collapsed) {
-      // P1-B: folded → manager's manifest geometry is stale; push the real one before closing
-      try {
-        const psf = await win.scaleFactor()
-        const ppos = await win.outerPosition()
-        await emit(EV_META, {
-          id: noteId,
-          patch: { x: Math.round(ppos.x / psf), y: Math.round(ppos.y / psf), h: expandedH || 260 },
-        })
-      } catch {
-        /* best-effort geometry flush */
-      }
-    }
-    await emit(EV_CLOSED, { id: noteId }) // P0-B: await so destroy() can't drop the close event
-    await syncHandle?.close()
-    teardownSync() // close this window's relay connection
-    await win.destroy()
-  })
-  // tray「退出」flush hook (P0-2/P0-A): persist this note, then ack the quit handshake
-  void listen('app:quit', async () => {
-    try {
-      await saveNote(noteId, Y.encodeStateAsUpdate(doc))
-    } catch (err: unknown) {
-      console.error('[quit save]', err)
-    }
-    await syncHandle?.close() // P1-9: detach the doc's update sub before nulling the transport
-    teardownSync()
-    await flushAck()
-  })
+  booted = true // on-disk bytes are applied — the early close/quit handlers may now save (B8)
 }
 void boot()
 
@@ -349,6 +358,7 @@ $('#bar').addEventListener('dblclick', (e) => {
   void toggleCollapse()
 })
 let toggling = false
+let foldTarget: boolean | null = null // a 全部折叠/展开 target that arrived mid-toggle (audit B27)
 
 async function toggleCollapse(): Promise<void> {
   if (toggling) return // re-entrancy guard (P1-A)
@@ -362,12 +372,15 @@ async function toggleCollapse(): Promise<void> {
     if (!collapsed) {
       // collapsing: swap to the folded title view, then snap to the strip (instant — no webview artifacts)
       collapsed = true
-      expandedH = from
+      // clamp the remembered expanded height: if the note was dragged to the 20px min before
+      // folding, `from` would be 20 and expanding later would be a visual no-op that also persists
+      // h=20 across restarts (audit B29)
+      expandedH = Math.max(from, 80)
       document.body.classList.add('collapsed')
       setFoldTitle(lastTitle || '便签')
       await win.setSize(new LogicalSize(w, COLLAPSED_H))
-      // persist folded state + the EXPANDED height (from) so it reopens folded and can restore
-      await emit(EV_META, { id: noteId, patch: { collapsed: true, w, h: from } })
+      // persist folded state + the EXPANDED height so it reopens folded and can restore
+      await emit(EV_META, { id: noteId, patch: { collapsed: true, w, h: expandedH } })
     } else {
       // expanding: snap to full height, then reveal content
       await win.setSize(new LogicalSize(w, expandedH || 260))
@@ -384,6 +397,12 @@ async function toggleCollapse(): Promise<void> {
       suppressGeom = false
     }, 150)
     toggling = false
+    // B27: honor a fold target that a 全部折叠/展开 broadcast set while we were mid-toggle
+    if (foldTarget !== null) {
+      const t = foldTarget
+      foldTarget = null
+      if (t !== collapsed) void toggleCollapse()
+    }
   }
 }
 
@@ -485,8 +504,35 @@ async function setAlpha(a: number): Promise<void> {
   void emit(EV_META, { id: noteId, patch: { alpha } })
 }
 
+/**
+ * Push the window's current REAL geometry to the manager. Covers the reportGeom debounce gap on
+ * close/quit, and the folded case (audit B9): reportGeom skips `h` while folded so the manifest
+ * keeps the expanded height, but the folded position still needs to persist — this flushes it.
+ */
+async function flushGeometry(): Promise<void> {
+  try {
+    const sf = await win.scaleFactor()
+    const pos = await win.outerPosition()
+    const patch: Record<string, number> = { x: Math.round(pos.x / sf), y: Math.round(pos.y / sf) }
+    if (collapsed) {
+      patch.h = expandedH || 260 // keep the EXPANDED height, never the 20px strip
+    } else {
+      const size = await win.outerSize()
+      patch.w = Math.round(size.width / sf)
+      patch.h = Math.round(size.height / sf)
+    }
+    await emit(EV_META, { id: noteId, patch })
+  } catch {
+    /* best-effort geometry flush */
+  }
+}
+
 /** Fold/unfold to a target state (drives 全部折叠 / 全部展开); no-op if already there. */
 async function setFoldState(target: boolean): Promise<void> {
+  if (toggling) {
+    foldTarget = target // an in-flight toggle's finally will converge to this (audit B27)
+    return
+  }
   if (target !== collapsed) await toggleCollapse()
 }
 
@@ -509,14 +555,23 @@ async function resolveCiphertext(blobId: string): Promise<Uint8Array | undefined
   return undefined
 }
 
+const MAX_IMAGE_BYTES = 6 * 1024 * 1024 // base64 inflates ~33%; keep ciphertext under the relay's 8 MiB cap
+
 async function insertImage(bytes: Uint8Array, mime: string, name: string): Promise<void> {
   if (!editor) return
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    // otherwise the blob's ciphertext exceeds the relay maxPayload and would silently fail to sync
+    await message(`图片太大（${(bytes.length / 1024 / 1024).toFixed(1)} MB），上限约 6 MB。`, { title: '插入图片', kind: 'warning' })
+    return
+  }
   const env = encryptBlob(bytes)
   blobCache.set(env.blobId, env.ciphertext)
   try {
     await putBlob(env.blobId, env.ciphertext)
-  } catch {
+  } catch (err: unknown) {
     blobCache.delete(env.blobId)
+    console.error('[insertImage] putBlob failed:', err)
+    await message('图片保存失败（写入磁盘出错）。', { title: '插入图片', kind: 'error' }) // audit B28: was silent
     return
   }
   void syncPutBlob(env.blobId, env.ciphertext).catch((e: unknown) => console.error('[blob upload]', e)) // relay (cross-device)

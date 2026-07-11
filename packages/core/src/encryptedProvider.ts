@@ -141,6 +141,7 @@ class EncryptedDocHandle implements DocHandle {
     private readonly snapshotEveryOps: number,
     private readonly snapshotEveryBytes: number,
     private readonly reseedGraceMs: number,
+    pendingChanges: readonly Uint8Array[] | undefined,
   ) {
     if (initialState) Y.applyUpdateV2(this.ydoc, initialState)
 
@@ -172,6 +173,19 @@ class EncryptedDocHandle implements DocHandle {
       }
     }
     this.ydoc.on('update', this.onLocalUpdate)
+
+    // Resume persisted-but-unacked local updates: applying them AFTER the update hook is wired
+    // re-publishes them to the relay (Yjs no-ops an already-present update, so this is safe). Without
+    // this, opts.providerState.pendingChanges was silently dropped on re-open (audit B34).
+    if (pendingChanges) {
+      for (const u of pendingChanges) {
+        try {
+          Y.applyUpdate(this.ydoc, u)
+        } catch (e) {
+          console.error('[sync] bad pendingChange skipped:', e)
+        }
+      }
+    }
 
     // Re-seed a full-state snapshot after a GRACE delay on open and on every (re)connect. Deferring
     // (rather than snapshotting synchronously in onopen) lets the relay's replay of other devices'
@@ -279,6 +293,7 @@ export class EncryptedSyncProvider implements SyncProvider {
       this.snapshotEveryOps,
       this.snapshotEveryBytes,
       this.reseedGraceMs,
+      opts?.providerState?.pendingChanges,
     )
   }
 

@@ -43,11 +43,20 @@ fn emit_to_focused(app: &tauri::AppHandle, event: &str, arg: &str) {
 }
 
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    // Real builds ALWAYS use "stickynote/" so a version update never moves notes or resets config
+    // (the data lives in Application Support, untouched by reinstalling the .app). A dev/test launch
+    // sets STICKYNOTE_DEV_DATA=1 to use a SEPARATE dir, so rebuilding + relaunching the dev app for
+    // smoke tests can never disturb the installed app's real notes, positions, or sync config.
+    let sub = if std::env::var_os("STICKYNOTE_DEV_DATA").is_some() {
+        "stickynote-dev"
+    } else {
+        "stickynote"
+    };
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
-        .join("stickynote");
+        .join(sub);
     fs::create_dir_all(dir.join("notes")).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir.join("blobs")).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -95,7 +104,17 @@ fn atomic_write_inner(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         e.to_string()
-    })
+    })?;
+    // fsync the PARENT directory so the rename itself survives power loss — without this a save can
+    // return Ok yet the new directory entry is lost after a crash, silently reverting the edit
+    // (audit B25). Unix only; Windows has no directory fsync and different rename durability.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
 }
 
 /// Read a file as Some(bytes); a missing file is None; any other I/O error is Err.
