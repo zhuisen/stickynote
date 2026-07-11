@@ -2,7 +2,7 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
-## [Unreleased]
+## [0.4.1] — 2026-07-11
 
 ### Fixed
 - **Dev builds no longer touch installed-app data** — a dev/test launch (`STICKYNOTE_DEV_DATA=1`) uses a separate `stickynote-dev/` data dir, so rebuilding the app for testing can't move your notes, positions, or sync config. Real builds always use the stable `stickynote/` dir, so a version update never loses data.
