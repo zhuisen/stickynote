@@ -2,6 +2,11 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [Unreleased]
+
+### Changed
+- **No Dock icon** — stickynote runs as a menu-bar / tray app (macOS activation policy `Accessory`), so it no longer occupies a Dock slot or a ⌘Tab entry. The tray icon (新建 / 便签列表 / 退出) is the entry point; note windows are unaffected.
+
 ## [0.4.1] — 2026-07-11
 
 ### Fixed

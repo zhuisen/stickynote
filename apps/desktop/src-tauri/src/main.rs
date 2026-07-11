@@ -474,6 +474,11 @@ fn main() {
             }
         })
         .setup(|app| {
+            // menu-bar / tray app: don't occupy a Dock slot or a ⌘Tab entry — the tray icon is the
+            // entry point (新建 / 便签列表 / 退出). Accessory keeps all note windows fully usable.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             // sweep leftover temp files from a previous hard-kill (P2-B); runs before any write.
             // scan the data-dir root (index.tmpN) as well as notes/ and blobs/.
             if let Ok(base) = data_dir(app.handle()) {
