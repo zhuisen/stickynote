@@ -2,6 +2,12 @@
 export interface NoteMeta {
   id: string
   title: string
+  /** first body line after the title — shown as a dimmed second line in the manager list */
+  preview?: string
+  /** note kind for the list icon: has an image / has a checklist / plain text */
+  kind?: 'text' | 'task' | 'image'
+  /** synced labels for grouping/filtering in the manager (shared metadata, like title/color) */
+  tags?: string[]
   color: string
   /** logical-pixel window geometry; null position = let the OS place it (cascade) */
   x: number | null

@@ -2,6 +2,12 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [0.4.4] — 2026-07-13
+
+### New
+- **Richer note list** — each row in the manager now shows a kind icon (📷 image / ☑ checklist / 📝 text), the title, a dimmed one-line body preview, and a relative edit time, so notes are distinguishable at a glance. Preview/kind are derived per device from its own note content (not synced).
+- **Tags** — notes can carry labels (right-click a note → 标签…, comma-separated). The manager shows a tag-filter chip bar above the list (click to filter, click again to clear), per-row tag chips, and the search box matches tags too. Tags sync across devices (shared metadata). Cross-model reviewed (Fable): fixed an attribute-injection (XSS) hole in the list render, an array-compare false negative, and a stale-tags-on-open lost-update.
+
 ## [0.4.3] — 2026-07-13
 
 ### New

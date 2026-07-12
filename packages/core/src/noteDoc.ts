@@ -132,3 +132,34 @@ export function deriveTitle(doc: Y.Doc): string {
     .filter((s) => s.length > 0)
   return (plain[0] ?? '').slice(0, 120)
 }
+
+export type NoteKind = 'text' | 'task' | 'image'
+
+/**
+ * List-row info in ONE pass: title (first non-empty line), preview (the rest, for a dimmed second
+ * line), and kind (image > task > text, for the row icon). NOTE the split from deriveTitle: only
+ * `title` is written into the SHARED index (authoritative there); `preview`/`kind` are DEVICE-LOCAL,
+ * each device derives them from its own synced copy of the note doc — so they are NOT pushed to the
+ * index and a device that has never synced a note's body simply shows its title.
+ */
+export function deriveListInfo(doc: Y.Doc): { title: string; preview: string; kind: NoteKind } {
+  const body = getBody(doc)
+  const lines = body
+    .toString()
+    .replace(/<[^>]*>/g, '\n')
+    .replace(/&amp;/g, '&')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+  const title = (lines[0] ?? '').slice(0, 120)
+  const preview = lines.slice(1).join(' ').slice(0, 120)
+  let hasImage = false
+  let hasTask = false
+  walk(body, (n) => {
+    if (n instanceof Y.XmlElement) {
+      if (n.nodeName === IMAGE_NODE || n.nodeName === 'image') hasImage = true
+      else if (n.nodeName === 'taskItem') hasTask = true
+    }
+  })
+  return { title, preview, kind: hasImage ? 'image' : hasTask ? 'task' : 'text' }
+}

@@ -55,18 +55,34 @@ body:not(.sticky) { background: var(--bg); color: var(--fg); overflow: hidden; }
   border-radius: 9px; padding: 7px 11px; font-size: 13px; outline: none; margin-bottom: 10px;
 }
 .search:focus { border-color: var(--accent); }
+/* tag filter chips above the list — click one to filter, click again to clear */
+.mgr-tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 2px 8px; }
+.mgr-tags:empty { display: none; }
+.tagchip { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--muted); cursor: pointer; }
+.tagchip:hover { border-color: var(--muted); color: var(--fg); }
+.tagchip.on { background: var(--accent); border-color: var(--accent); color: #1d1d1f; }
 .mgr-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
 .row { display: flex; align-items: center; border-radius: 9px; }
 .row:hover { background: rgba(0, 0, 0, 0.05); }
 @media (prefers-color-scheme: dark) { .row:hover { background: rgba(255, 255, 255, 0.06); } }
 .row-open {
-  flex: 1; display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer;
-  border: none; background: transparent; color: var(--fg); padding: 8px 6px 8px 10px; font-size: 13px;
+  flex: 1; display: flex; align-items: flex-start; gap: 8px; text-align: left; cursor: pointer;
+  border: none; background: transparent; color: var(--fg); padding: 7px 6px 7px 10px; font-size: 13px;
   min-width: 0;
 }
-.row-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cdot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.12); flex: none; }
-.open-dot { width: 6px; height: 6px; border-radius: 50%; background: #34c759; flex: none; }
+.cdot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.12); flex: none; margin-top: 3px; }
+.open-dot { width: 6px; height: 6px; border-radius: 50%; background: #34c759; flex: none; margin-top: 5px; }
+/* richer list row: line 1 = kind icon + title; line 2 = preview + time; line 3 = tag chips */
+.row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.row-line1 { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.row-kind { flex: none; font-size: 11px; opacity: 0.65; }
+.row-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 560; }
+.row-sub { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.row-prev { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--muted); }
+.row-time { flex: none; font-size: 10.5px; color: var(--muted); opacity: 0.85; }
+.row-tags { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 2px; }
+.row-tag { font-size: 10px; line-height: 1.5; padding: 0 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.07); color: var(--muted); }
+@media (prefers-color-scheme: dark) { .row-tag { background: rgba(255, 255, 255, 0.1); } }
 .row-x { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 4px 10px; opacity: 0.4; }
 .row:hover .row-x { opacity: 1; }
 .row-x:hover { color: #ff453a; }

@@ -5,6 +5,7 @@ import {
   appendParagraph,
   appendTaskItem,
   collectBlobRefs,
+  deriveListInfo,
   createIndexDoc,
   upsertNoteMeta,
   tombstoneNote,
@@ -48,6 +49,7 @@ const DEFAULT_H = 260
 const IS_MAC = navigator.userAgent.includes('Mac')
 let manifest: NoteMeta[] = []
 let query = ''
+let tagFilter = '' // active tag chip in the manager; '' = show all
 let allHidden = false // are all sticky windows currently faded (global ⌥⌘0 toggle)
 
 // New notes appear in the CENTER region (easy to spot), but each is offset so they don't
@@ -81,7 +83,8 @@ app.innerHTML = `
       <span id="syncdot" class="syncdot" data-s="off" title="同步未开启"></span>
       <button id="settings" class="iconbtn" title="同步设置">⚙</button>
     </div>
-    <input id="search" class="search" placeholder="搜索…" />
+    <input id="search" class="search" placeholder="搜索标题 / 正文 / 标签…" />
+    <div id="tagfilter" class="mgr-tags"></div>
     <div class="mgr-list" id="list"></div>
     <button id="new" class="newbtn">＋ 新建桌面便签</button>
     <div class="mgr-foot" id="foot"></div>
@@ -128,8 +131,8 @@ function persist(): void {
 function find(id: string): NoteMeta | undefined {
   return manifest.find((m) => m.id === id)
 }
-const MUTABLE: ReadonlySet<string> = new Set(['title', 'color', 'x', 'y', 'w', 'h', 'open', 'collapsed', 'onTop', 'translucent', 'alpha', 'fontPx', 'updatedAt'])
-const VISIBLE: ReadonlySet<string> = new Set(['title', 'color', 'open'])
+const MUTABLE: ReadonlySet<string> = new Set(['title', 'preview', 'kind', 'tags', 'color', 'x', 'y', 'w', 'h', 'open', 'collapsed', 'onTop', 'translucent', 'alpha', 'fontPx', 'updatedAt'])
+const VISIBLE: ReadonlySet<string> = new Set(['title', 'preview', 'kind', 'tags', 'color', 'open'])
 function mergeMeta(id: string, patch: Partial<NoteMeta>): void {
   const m = find(id)
   if (!m) return
@@ -146,27 +149,81 @@ function mergeMeta(id: string, patch: Partial<NoteMeta>): void {
     mr[k] = pr[k]
     changed = true
     if (VISIBLE.has(k)) visibleChanged = true
-    if (k === 'title' || k === 'color' || k === 'updatedAt') sharedChanged = true
+    // title/color/updatedAt/tags are SHARED (synced index); preview/kind stay device-local (derived)
+    if (k === 'title' || k === 'color' || k === 'updatedAt' || k === 'tags') sharedChanged = true
   }
   if (!changed) return
   persist()
-  if (sharedChanged) pushToIndex(id, { title: m.title, color: m.color, updatedAt: m.updatedAt }) // sync shared meta
+  if (sharedChanged) pushToIndex(id, { title: m.title, color: m.color, updatedAt: m.updatedAt, tags: m.tags ?? [] })
   if (visibleChanged) renderList() // skip a full DOM rebuild for pure geometry updates (P2-2)
 }
 
+function esc(s: string): string {
+  // escape ATTRIBUTE-safe too (" and '): tags + note ids can arrive from a synced peer, and they're
+  // interpolated into data-* attributes — an unescaped " would break out and inject (Fable P1/XSS)
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+function kindIcon(k?: string): string {
+  return k === 'image' ? '📷' : k === 'task' ? '☑' : '📝'
+}
+/** short relative time for the list row (刚刚 / N 分钟前 / N 小时前 / 昨天 / M月D日). */
+function relTime(ts: number): string {
+  const d = Date.now() - ts
+  if (d < 60_000) return '刚刚'
+  if (d < 3_600_000) return `${Math.floor(d / 60_000)} 分钟前`
+  if (d < 86_400_000) return `${Math.floor(d / 3_600_000)} 小时前`
+  if (d < 172_800_000) return '昨天'
+  const dt = new Date(ts)
+  return `${dt.getMonth() + 1}月${dt.getDate()}日`
+}
+/** render the tag-filter chip bar (all distinct tags across notes; active one highlighted). */
+function renderTagBar(): void {
+  const all = new Set<string>()
+  for (const m of manifest) for (const t of m.tags ?? []) all.add(t)
+  if (tagFilter && !all.has(tagFilter)) tagFilter = '' // active tag vanished → clear, don't wedge the list (Fable P3)
+  const el = $('#tagfilter')
+  const list = [...all].sort()
+  el.innerHTML = list.length
+    ? list.map((t) => `<button class="tagchip${t === tagFilter ? ' on' : ''}" data-tag="${esc(t)}">${esc(t)}</button>`).join('')
+    : ''
+}
 function renderList(): void {
+  renderTagBar()
+  const q = query.toLowerCase()
   const items = manifest
-    .filter((m) => !query || m.title.toLowerCase().includes(query.toLowerCase()))
+    .filter(
+      (m) =>
+        (!tagFilter || (m.tags ?? []).includes(tagFilter)) &&
+        (!q ||
+          m.title.toLowerCase().includes(q) ||
+          (m.preview ?? '').toLowerCase().includes(q) ||
+          (m.tags ?? []).some((t) => t.toLowerCase().includes(q))),
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt)
   $('#list').innerHTML =
     items
       .map((m) => {
         const c = COLORS.find((x) => x.key === m.color)?.hex ?? '#fff7d6'
         const dot = m.open ? '<span class="open-dot" title="已在桌面"></span>' : ''
-        const title = (m.title || '新便签').replace(/</g, '&lt;')
-        return `<div class="row" data-id="${m.id}">
-          <button class="row-open" data-open="${m.id}"><span class="cdot" style="background:${c}"></span>${dot}<span class="row-t">${title}</span></button>
-          <button class="row-x" data-del="${m.id}" title="删除">×</button>
+        const title = esc(m.title || '新便签')
+        const preview = esc(m.preview ?? '')
+        const tags = (m.tags ?? []).map((t) => `<span class="row-tag">${esc(t)}</span>`).join('')
+        const id = esc(m.id) // ids can come from a synced peer — escape before the data-* attrs
+        return `<div class="row" data-id="${id}">
+          <button class="row-open" data-open="${id}">
+            <span class="cdot" style="background:${c}"></span>
+            <span class="row-main">
+              <span class="row-line1"><span class="row-kind">${kindIcon(m.kind)}</span><span class="row-t">${title}</span>${dot}</span>
+              <span class="row-sub"><span class="row-prev">${preview}</span><span class="row-time">${relTime(m.updatedAt)}</span></span>
+              ${tags ? `<span class="row-tags">${tags}</span>` : ''}
+            </span>
+          </button>
+          <button class="row-x" data-del="${id}" title="删除">×</button>
         </div>`
       })
       .join('') || `<div class="empty">${query ? '无匹配' : '还没有便签'}</div>`
@@ -199,7 +256,8 @@ async function openSticky(m: NoteMeta): Promise<void> {
     : ''
   const top = m.onTop === false ? '0' : '1'
   const alpha = m.alpha ?? (m.translucent ? 0.78 : 1) // back-compat: legacy `translucent` -> 0.78
-  const url = `sticky.html?note=${m.id}&color=${m.color}&fp=${m.fontPx || DEFAULT_FONT}&top=${top}&al=${alpha}${foldParams}`
+  const tagsParam = m.tags && m.tags.length ? `&tags=${encodeURIComponent(m.tags.join(','))}` : ''
+  const url = `sticky.html?note=${m.id}&color=${m.color}&fp=${m.fontPx || DEFAULT_FONT}&top=${top}&al=${alpha}${foldParams}${tagsParam}`
   const opts = {
     url,
     width: m.w || DEFAULT_W,
@@ -316,24 +374,44 @@ async function deleteSticky(id: string): Promise<void> {
 async function gcBlobs(): Promise<void> {
   if (!PERSISTENT) return
   const referenced = new Set<string>()
+  let listChanged = false
+  let aborted = false // a load/parse failure leaves `referenced` PARTIAL → we must not sweep (P1-G)
   for (const m of manifest) {
     let bytes: Uint8Array | null
     try {
       bytes = await loadNoteStrict(m.id) // throws on a real IO error (P1-G)
     } catch (e: unknown) {
-      console.error('[gc] aborted — note load failed:', e) // can't fully enumerate refs → delete nothing
-      return
+      console.error('[gc] note load failed — skipping the blob sweep:', e)
+      aborted = true
+      break
     }
     if (!bytes) continue // missing file = a brand-new empty note, no blobs
     const doc = createNoteDoc()
     try {
       Y.applyUpdate(doc, bytes)
     } catch {
-      console.error('[gc] aborted — corrupt note:', m.id) // conservative: keep its blobs
-      return
+      console.error('[gc] corrupt note — skipping the blob sweep:', m.id)
+      aborted = true
+      break
     }
     for (const ref of collectBlobRefs(doc)) referenced.add(ref.blobId)
+    // piggyback on the same loaded doc: refresh the list row's preview + kind (device-local, derived
+    // from content — each device fills these from its own synced copy; not pushed to the index)
+    const { preview, kind } = deriveListInfo(doc)
+    if (preview !== (m.preview ?? '')) {
+      m.preview = preview
+      listChanged = true
+    }
+    if (kind !== m.kind) {
+      m.kind = kind
+      listChanged = true
+    }
   }
+  if (listChanged) {
+    persist()
+    renderList()
+  }
+  if (aborted) return // partial ref set → never delete a possibly-still-referenced blob (P1-G)
   for (const b of await listBlobs()) {
     // never GC a freshly written blob (<120s): it may be referenced only by a note whose save is
     // still inside its 400ms debounce, so it looks unreferenced on disk right now (audit B3)
@@ -356,11 +434,11 @@ let syncGeneration = 0 // bumped per startIndexSync; a stale interleaved run abo
 
 // NB: never writes `deleted` — only tombstoneNote() ever sets it (so seeding can't resurrect a
 // remotely-deleted note). Absent `deleted` defaults to live in indexDoc (cross-model review P0-1).
-function sharedMetaPatch(m: NoteMeta): { title: string; color: string; createdAt: number; updatedAt: number } {
-  return { title: m.title, color: m.color, createdAt: m.createdAt, updatedAt: m.updatedAt }
+function sharedMetaPatch(m: NoteMeta): { title: string; color: string; createdAt: number; updatedAt: number; tags: string[] } {
+  return { title: m.title, color: m.color, createdAt: m.createdAt, updatedAt: m.updatedAt, tags: m.tags ?? [] }
 }
 /** Push a note's SHARED metadata into the synced index (no-op when sync is off). */
-function pushToIndex(id: string, patch: Partial<{ title: string; color: string; createdAt: number; updatedAt: number }>): void {
+function pushToIndex(id: string, patch: Partial<{ title: string; color: string; createdAt: number; updatedAt: number; tags: string[] }>): void {
   if (indexDoc) upsertNoteMeta(indexDoc, id, patch)
 }
 function tombstoneInIndex(id: string): void {
@@ -412,6 +490,7 @@ async function reconcileOnce(): Promise<void> {
         id,
         title: meta.title || '新便签',
         color: meta.color || 'butter',
+        tags: meta.tags ?? [],
         x: pos.x,
         y: pos.y,
         w: DEFAULT_W,
@@ -431,11 +510,17 @@ async function reconcileOnce(): Promise<void> {
       const nt = meta.title || m.title
       const nc = meta.color || m.color
       const nu = meta.updatedAt || m.updatedAt
-      if (nt !== m.title || nc !== m.color || nu !== m.updatedAt) {
+      const ntags = meta.tags ?? []
+      const tagsChanged = JSON.stringify(ntags) !== JSON.stringify(m.tags ?? []) // element-wise; join merged [ab] and [a,b] (Fable P2)
+      if (nt !== m.title || nc !== m.color || nu !== m.updatedAt || tagsChanged) {
         m.title = nt
         m.color = nc
         m.updatedAt = nu
+        m.tags = ntags
         changed = true
+        // push fresh tags to an OPEN sticky so its next 标签… edit doesn't clobber this remote change
+        // with the stale set it captured at open (Fable P2)
+        if (tagsChanged) void emit('sticky:tags', { id, tags: ntags })
       }
     }
   }
@@ -543,6 +628,12 @@ app.addEventListener('click', (e) => {
   if (!btn) return
   if (btn.id === 'new') {
     void createSticky()
+    return
+  }
+  const tag = btn.getAttribute('data-tag')
+  if (tag !== null) {
+    tagFilter = tagFilter === tag ? '' : tag // click to filter by this tag, click again to clear
+    renderList()
     return
   }
   const openId = btn.getAttribute('data-open')

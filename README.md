@@ -2,7 +2,7 @@
 
 Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Apple-Stickies-style floating desktop notes, built on Tauri 2 + Tiptap + Yjs. Notes live as CRDT documents on disk; images are encrypted at rest. Each note is its own borderless, always-on-top desktop window.
 
-> Status: **0.4.3** — macOS + Windows installers via CI (see [Building installers](#building-installers)). Cross-device end-to-end-encrypted sync is built in (see [Sync](#sync)).
+> Status: **0.4.4** — macOS + Windows installers via CI (see [Building installers](#building-installers)). Cross-device end-to-end-encrypted sync is built in (see [Sync](#sync)).
 
 ## Features
 

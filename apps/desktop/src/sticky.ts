@@ -11,7 +11,7 @@ import Link from '@tiptap/extension-link'
 import TextStyle from '@tiptap/extension-text-style'
 import Color from '@tiptap/extension-color'
 import * as Y from 'yjs'
-import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob, verifyBlobId, RELAY_ORIGIN, type DocHandle } from '@stickynote/core'
+import { createNoteDoc, deriveTitle, deriveListInfo, collectBlobRefs, encryptBlob, verifyBlobId, RELAY_ORIGIN, type DocHandle } from '@stickynote/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 // mirrors @tauri-apps/api's (non-exported) ResizeDirection union
@@ -28,7 +28,7 @@ import { ask, message } from '@tauri-apps/plugin-dialog'
 import { SnImage } from './snImage.js'
 import { loadNote, saveNote, putBlob, getBlob, flushAck, setWindowAlpha, loadSyncConfig, installErrorHooks } from './store.js'
 import { startSync, isSyncOn, openSyncedDoc, teardownSync, syncPutBlob, syncGetBlob } from './sync.js'
-import { COLORS, COLLAPSED_H, FONT_SIZES, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE } from './types.js'
+import { COLORS, COLLAPSED_H, FONT_SIZES, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE, type NoteMeta } from './types.js'
 import './style.css'
 
 /**
@@ -57,6 +57,10 @@ const startAlpha = ((): number => {
   return params.get('tl') === '1' ? 0.78 : 1 // back-compat with the old boolean `tl` param
 })()
 const DEFAULT_TRANSLUCENT = 0.78 // ⌥⌘T toggles opaque ↔ this level
+const startTags = (params.get('tags') ?? '')
+  .split(',')
+  .map((t) => t.trim())
+  .filter(Boolean)
 
 // readable text (foreground) colors for the 文字颜色 menu — darker than the pastel note bgs
 const TEXT_COLORS: Record<string, string> = {
@@ -86,11 +90,14 @@ let doc = createNoteDoc() // reassigned to the synced handle's ydoc in boot() wh
 let syncHandle: DocHandle | null = null
 let editor: Editor | null = null
 let lastTitle = ''
+let lastPreview = ''
+let lastKind = ''
 let collapsed = false
 let expandedH = 0
 let suppressGeom = false
 let onTop = startOnTop
 let alpha = startAlpha
+let tags = startTags
 let booted = false // true once the on-disk note bytes are applied; gates saves during the boot window (B8)
 
 const root = document.querySelector<HTMLDivElement>('#sticky')!
@@ -103,6 +110,7 @@ root.innerHTML = `
   <div class="fold-view" id="foldview" data-tauri-drag-region></div>
   <div class="pop" id="pop" hidden></div>
   <div class="linkbar" id="linkbar" hidden><input id="linkurl" type="text" placeholder="链接 URL — 回车确认，Esc 取消" /></div>
+  <div class="linkbar" id="tagbar" hidden><input id="taginput" type="text" placeholder="标签，逗号分隔 — 回车确认，Esc 取消" /></div>
   <div class="tools" id="tools">
     <button class="tb" data-cmd="bold" title="加粗 ⌘B"><b>B</b></button>
     <button class="tb" data-cmd="italic" title="斜体 ⌘I"><i>I</i></button>
@@ -292,16 +300,27 @@ async function boot(): Promise<void> {
   })
   // derive the title off the keystroke path (full-body serialize is too heavy per-key → typing lag)
   const updateTitle = debounce(() => {
-    const title = deriveTitle(doc)
+    // one parse → title (list line 1) + preview (line 2, dimmed) + kind (row icon). Emit ONLY the
+    // fields that changed, and never updatedAt here: this fires on a relayed remote merge too (via the
+    // editor transaction), and bumping updatedAt on receive would drift the semantics to "last
+    // received" + echo an index frame. A LOCAL edit is also a doc update, so the origin-gated
+    // bumpUpdatedAt below already stamps it (cross-model review, Fable B3).
+    const { title, preview, kind } = deriveListInfo(doc)
+    const patch: Partial<NoteMeta> = {}
     if (title !== lastTitle) {
       lastTitle = title
       if (collapsed) setFoldTitle(title || '便签')
-      // emit the title ONLY — never updatedAt here: this fires on a relayed remote merge too (via the
-      // editor transaction), and bumping updatedAt on receive would drift the semantics to "last
-      // received" + echo an index frame. A LOCAL title edit is also a doc update, so the origin-gated
-      // bumpUpdatedAt below already stamps it correctly (cross-model review, Fable B3).
-      void emit(EV_META, { id: noteId, patch: { title: title || '新便签' } })
+      patch.title = title || '新便签'
     }
+    if (preview !== lastPreview) {
+      lastPreview = preview
+      patch.preview = preview
+    }
+    if (kind !== lastKind) {
+      lastKind = kind
+      patch.kind = kind
+    }
+    if (Object.keys(patch).length > 0) void emit(EV_META, { id: noteId, patch })
   }, 300)
   editor.on('transaction', updateTitle)
 
@@ -331,6 +350,11 @@ async function boot(): Promise<void> {
     if (arg === 'ontop') void toggleOnTop()
     else if (arg === 'translucent') void toggleTranslucent()
     else if (arg.startsWith('alpha:')) void setAlpha(Number(arg.slice('alpha:'.length)))
+  })
+  // manager pushes fresh tags when they change remotely, so a later 标签… edit here starts from the
+  // current set instead of the stale one captured at open (Fable P2)
+  void listen<{ id: string; tags: string[] }>('sticky:tags', (ev) => {
+    if (ev.payload.id === noteId) tags = ev.payload.tags
   })
   // 全部折叠 / 全部展开 — broadcast from the manager to every sticky
   void listen<{ collapsed: boolean }>('sticky:setfold', (ev) => void setFoldState(ev.payload.collapsed))
@@ -438,6 +462,15 @@ async function requestDelete(): Promise<void> {
   }
   await emit(EV_DELETE, { id: noteId })
   await win.destroy() // force-destroy: bypass onCloseRequested (which saves + 收起 instead)
+}
+
+/** Reveal the tag bubble prefilled with this note's tags; Enter applies (comma-separated), Esc cancels. */
+function promptTags(): void {
+  const inp = $('#taginput') as HTMLInputElement
+  inp.value = tags.join(', ')
+  $('#tagbar').hidden = false
+  inp.focus()
+  inp.select()
 }
 
 /** ⌘K: reveal the link bubble prefilled with any existing href; Enter applies, Esc cancels. */
@@ -663,6 +696,30 @@ linkInput.addEventListener('blur', () => {
   $('#linkbar').hidden = true
 })
 
+// tag bubble: Enter parses comma/space-separated tags, dedupes, caps at 12, syncs via the manager
+const tagInput = $('#taginput') as HTMLInputElement
+tagInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    $('#tagbar').hidden = true
+    tags = Array.from(
+      new Set(
+        tagInput.value
+          .split(/[,，]/)
+          .map((t) => t.trim().slice(0, 24)) // cap length so one tag can't blow out the chip bar / URL
+          .filter(Boolean),
+      ),
+    ).slice(0, 12)
+    void emit(EV_META, { id: noteId, patch: { tags } })
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    $('#tagbar').hidden = true
+  }
+})
+tagInput.addEventListener('blur', () => {
+  $('#tagbar').hidden = true
+})
+
 // right-click context menu — a NATIVE Tauri popup (an HTML menu is clipped by the tiny note
 // window; a native menu floats above it, so every item is reachable). Mirrors the Format menu.
 let ctxMenuPromise: Promise<Menu> | null = null
@@ -706,6 +763,8 @@ function buildContextMenu(): Promise<Menu> {
       { item: 'Separator' },
       { text: '复制为纯文本', action: () => runFormat('copyplain') },
       { item: 'Separator' },
+      { text: '标签…', action: () => promptTags() },
+      { item: 'Separator' },
       { text: '浮动在最前面', action: () => void toggleOnTop() },
       { text: '半透明', action: () => void toggleTranslucent() },
       {
@@ -724,7 +783,7 @@ function buildContextMenu(): Promise<Menu> {
   })
 }
 document.addEventListener('contextmenu', (e) => {
-  if ((e.target as HTMLElement).closest('#linkbar')) return // keep native menu in the URL input
+  if ((e.target as HTMLElement).closest('#linkbar, #tagbar')) return // keep native menu in the URL/tag input
   e.preventDefault() // suppress the default webview menu
   if (collapsed || !editor) return
   if (!ctxMenuPromise) ctxMenuPromise = buildContextMenu()
