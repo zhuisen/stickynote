@@ -11,7 +11,7 @@ import Link from '@tiptap/extension-link'
 import TextStyle from '@tiptap/extension-text-style'
 import Color from '@tiptap/extension-color'
 import * as Y from 'yjs'
-import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob, verifyBlobId, type DocHandle } from '@stickynote/core'
+import { createNoteDoc, deriveTitle, collectBlobRefs, encryptBlob, verifyBlobId, RELAY_ORIGIN, type DocHandle } from '@stickynote/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
 // mirrors @tauri-apps/api's (non-exported) ResizeDirection union
@@ -26,7 +26,7 @@ import { emit, listen } from '@tauri-apps/api/event'
 import { Menu } from '@tauri-apps/api/menu'
 import { ask, message } from '@tauri-apps/plugin-dialog'
 import { SnImage } from './snImage.js'
-import { loadNote, saveNote, putBlob, getBlob, flushAck, setWindowAlpha, loadSyncConfig } from './store.js'
+import { loadNote, saveNote, putBlob, getBlob, flushAck, setWindowAlpha, loadSyncConfig, installErrorHooks } from './store.js'
 import { startSync, isSyncOn, openSyncedDoc, teardownSync, syncPutBlob, syncGetBlob } from './sync.js'
 import { COLORS, COLLAPSED_H, FONT_SIZES, DEFAULT_FONT, EV_META, EV_CLOSED, EV_DELETE } from './types.js'
 import './style.css'
@@ -40,6 +40,7 @@ import './style.css'
  */
 
 const win = getCurrentWindow()
+installErrorHooks('sticky') // funnel uncaught errors to the OS log (Fable TOP5 #5)
 const IS_MAC = navigator.userAgent.includes('Mac')
 const params = new URLSearchParams(location.search)
 const noteId = params.get('note') ?? ''
@@ -276,18 +277,30 @@ async function boot(): Promise<void> {
 
   const save = debounce(() => {
     void saveNote(noteId, Y.encodeStateAsUpdate(doc)).catch((e: unknown) => console.error('[save]', e))
-    // bump updatedAt on ANY edit — not just first-line/title changes — so the manager's "recently
-    // edited" order and the synced index timestamp don't freeze on body-only edits (audit B15)
+  }, 400)
+  // bump updatedAt on any LOCAL edit — not just first-line/title changes — so the manager's "recently
+  // edited" order and the synced index timestamp don't freeze on body-only edits (audit B15).
+  const bumpUpdatedAt = debounce(() => {
     void emit(EV_META, { id: noteId, patch: { updatedAt: Date.now() } })
   }, 400)
-  doc.on('update', save)
+  doc.on('update', (_update: Uint8Array, origin: unknown) => {
+    save() // persist every change, local or merged-from-relay
+    // ...but only a LOCAL edit is "recently edited". A relayed remote merge (RELAY_ORIGIN) bumping
+    // updatedAt would drift the semantics to "last RECEIVED" and re-echo an index frame per device
+    // that merely received the edit (cross-model review, Fable B3).
+    if (origin !== RELAY_ORIGIN) bumpUpdatedAt()
+  })
   // derive the title off the keystroke path (full-body serialize is too heavy per-key → typing lag)
   const updateTitle = debounce(() => {
     const title = deriveTitle(doc)
     if (title !== lastTitle) {
       lastTitle = title
       if (collapsed) setFoldTitle(title || '便签')
-      void emit(EV_META, { id: noteId, patch: { title: title || '新便签', updatedAt: Date.now() } })
+      // emit the title ONLY — never updatedAt here: this fires on a relayed remote merge too (via the
+      // editor transaction), and bumping updatedAt on receive would drift the semantics to "last
+      // received" + echo an index frame. A LOCAL title edit is also a doc update, so the origin-gated
+      // bumpUpdatedAt below already stamps it correctly (cross-model review, Fable B3).
+      void emit(EV_META, { id: noteId, patch: { title: title || '新便签' } })
     }
   }, 300)
   editor.on('transaction', updateTitle)
@@ -555,13 +568,16 @@ async function resolveCiphertext(blobId: string): Promise<Uint8Array | undefined
   return undefined
 }
 
-const MAX_IMAGE_BYTES = 6 * 1024 * 1024 // base64 inflates ~33%; keep ciphertext under the relay's 8 MiB cap
+// 5 MiB → base64 ≈ 6.7 MiB, safely under the relay's 8 MiB maxPayload even after the JSON envelope +
+// AEAD nonce/tag. A 6 MiB image's base64 lands at EXACTLY 8 MiB and, with that overhead, is rejected
+// by the relay — so the image inserts locally but silently never syncs (cross-model review, Fable C1).
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 async function insertImage(bytes: Uint8Array, mime: string, name: string): Promise<void> {
   if (!editor) return
   if (bytes.length > MAX_IMAGE_BYTES) {
     // otherwise the blob's ciphertext exceeds the relay maxPayload and would silently fail to sync
-    await message(`图片太大（${(bytes.length / 1024 / 1024).toFixed(1)} MB），上限约 6 MB。`, { title: '插入图片', kind: 'warning' })
+    await message(`图片太大（${(bytes.length / 1024 / 1024).toFixed(1)} MB），上限约 5 MB。`, { title: '插入图片', kind: 'warning' })
     return
   }
   const env = encryptBlob(bytes)

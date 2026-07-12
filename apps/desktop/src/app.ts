@@ -16,7 +16,7 @@ import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen, emit } from '@tauri-apps/api/event'
 // global shortcuts (⌥⌘0, ⌘⇧N) are now registered in RUST — immune to JS HMR/reload
 import { ask, message } from '@tauri-apps/plugin-dialog'
-import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck } from './store.js'
+import { loadManifest, saveManifest, loadNoteStrict, saveNote, deleteNoteFile, listBlobs, deleteBlob, flushAck, installErrorHooks } from './store.js'
 import { loadSyncIndex, saveSyncIndex, loadSyncConfig, saveSyncConfig, type SyncConfig } from './store.js'
 import { PERSISTENT } from './store.js'
 import {
@@ -40,6 +40,8 @@ import './style.css'
  * It owns the manifest (list metadata); note CONTENT lives in each sticky window.
  * Stickies report title/color/geometry/close back over Tauri events.
  */
+
+installErrorHooks('manager') // funnel uncaught errors to the OS log (Fable TOP5 #5)
 
 const DEFAULT_W = 260
 const DEFAULT_H = 260
@@ -131,14 +133,22 @@ const VISIBLE: ReadonlySet<string> = new Set(['title', 'color', 'open'])
 function mergeMeta(id: string, patch: Partial<NoteMeta>): void {
   const m = find(id)
   if (!m) return
+  let changed = false
   let visibleChanged = false
   let sharedChanged = false
+  const mr = m as unknown as Record<string, unknown>
+  const pr = patch as unknown as Record<string, unknown>
   for (const k of Object.keys(patch)) {
     if (!MUTABLE.has(k)) continue // never let an event overwrite id/createdAt (P1-3)
-    ;(m as unknown as Record<string, unknown>)[k] = (patch as unknown as Record<string, unknown>)[k]
+    if (mr[k] === pr[k]) continue // unchanged → don't re-persist/re-push a value we already hold; this
+    // kills the remote-echo index frame (a device that merely RECEIVED a title change re-publishing
+    // it) and redundant geometry writes (cross-model review, Fable B3)
+    mr[k] = pr[k]
+    changed = true
     if (VISIBLE.has(k)) visibleChanged = true
     if (k === 'title' || k === 'color' || k === 'updatedAt') sharedChanged = true
   }
+  if (!changed) return
   persist()
   if (sharedChanged) pushToIndex(id, { title: m.title, color: m.color, updatedAt: m.updatedAt }) // sync shared meta
   if (visibleChanged) renderList() // skip a full DOM rebuild for pure geometry updates (P2-2)

@@ -257,6 +257,37 @@ fn delete_blob(app: tauri::AppHandle, blob_id: String) -> Result<(), String> {
     }
 }
 
+/// Append a line to the on-disk error log (data_dir/stickynote.log), size-capped. Best-effort — a
+/// bundled app's stderr is discarded by LaunchServices, so a FILE is the only surface that survives
+/// a real (Finder/Dock) launch (cross-model review: eprintln alone is invisible in production).
+fn append_log(dir: &Path, line: &str) {
+    let path = dir.join("stickynote.log");
+    // crude rotation: an error log rarely grows, but never let it run away — drop old past ~1 MiB.
+    if let Ok(m) = fs::metadata(&path) {
+        if m.len() > 1_000_000 {
+            let _ = fs::write(&path, "");
+        }
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {line}");
+    }
+}
+
+/// Webview → error-log bridge for UNCAUGHT errors (window.onerror / unhandledrejection). NOT debug
+/// spam — only error paths call it — so a bundled app's silent failures ("image gone / not syncing")
+/// become diagnosable after the fact from data_dir/stickynote.log (Fable TOP5 #5).
+#[tauri::command]
+fn log_error(app: tauri::AppHandle, msg: String) {
+    eprintln!("[webview-error] {msg}"); // visible when launched from a terminal / tauri dev
+    if let Ok(dir) = data_dir(&app) {
+        append_log(&dir, &format!("[webview-error] {msg}")); // and on disk for bundled launches
+    }
+}
+
 static QUIT_ACKS: AtomicU64 = AtomicU64::new(0);
 /// Set once the tray-quit handshake starts, so a second「退出」click doesn't zero the ack
 /// count and race the exit before the re-acks land (audit B7).
@@ -303,60 +334,6 @@ fn begin_quit(app: &tauri::AppHandle) {
         }
         handle.exit(0);
     });
-}
-
-/// Smoothly animate the window to a new height (keeps top-left + width). On macOS this
-/// uses NSWindow setFrame:display:animate: (Core Animation) which is far smoother than
-/// per-frame JS setSize (which forces a webview relayout each frame).
-#[tauri::command]
-fn animate_height(window: tauri::WebviewWindow, height: f64) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let win = window.clone();
-        window
-            .run_on_main_thread(move || {
-                if let Ok(p) = win.ns_window() {
-                    let ptr = p as *mut objc2::runtime::AnyObject;
-                    if !ptr.is_null() {
-                        use objc2::msg_send;
-                        use objc2::runtime::{AnyClass, AnyObject};
-                        use objc2_foundation::{NSPoint, NSRect, NSSize};
-                        unsafe {
-                            let frame: NSRect = msg_send![&*ptr, frame];
-                            // macOS origin is bottom-left: shift y to keep the TOP edge fixed
-                            let new_y = frame.origin.y + (frame.size.height - height);
-                            let nf = NSRect::new(
-                                NSPoint::new(frame.origin.x, new_y),
-                                NSSize::new(frame.size.width, height),
-                            );
-                            // animate ASYNCHRONOUSLY via NSAnimationContext so the main thread isn't
-                            // blocked and the WKWebView keeps redrawing — setFrame:animate:YES spins a
-                            // blocking run loop, which froze the webview and caused a black flash.
-                            if let Some(ctx_cls) = AnyClass::get(c"NSAnimationContext") {
-                                let _: () = msg_send![ctx_cls, beginGrouping];
-                                let ctx: *mut AnyObject = msg_send![ctx_cls, currentContext];
-                                let _: () = msg_send![ctx, setDuration: 0.16f64];
-                                let animator: *mut AnyObject = msg_send![&*ptr, animator];
-                                let _: () = msg_send![animator, setFrame: nf, display: true];
-                                let _: () = msg_send![ctx_cls, endGrouping];
-                            } else {
-                                let _: () = msg_send![&*ptr, setFrame: nf, display: true, animate: true];
-                            }
-                        }
-                    }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let sf = window.scale_factor().map_err(|e| e.to_string())?;
-        let cur = window.outer_size().map_err(|e| e.to_string())?;
-        window
-            .set_size(tauri::LogicalSize::new(cur.width as f64 / sf, height))
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 /// Set this window's overall opacity (1.0 = opaque, <1.0 = translucent). macOS NSWindow.alphaValue;
@@ -478,6 +455,18 @@ fn main() {
             // entry point (新建 / 便签列表 / 退出). Accessory keeps all note windows fully usable.
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            // route uncaught Rust panics to the on-disk error log — a bundled app's stderr is
+            // discarded by LaunchServices so eprintln alone is invisible in production. Chain the
+            // previous hook so the default backtrace still reaches stderr under `tauri dev`.
+            if let Ok(base) = data_dir(app.handle()) {
+                append_log(&base, &format!("[start] stickynote {}", env!("CARGO_PKG_VERSION"))); // session marker
+                let prev = std::panic::take_hook();
+                std::panic::set_hook(Box::new(move |info| {
+                    append_log(&base, &format!("[panic] {info}"));
+                    prev(info);
+                }));
+            }
 
             // sweep leftover temp files from a previous hard-kill (P2-B); runs before any write.
             // scan the data-dir root (index.tmpN) as well as notes/ and blobs/.
@@ -799,9 +788,25 @@ fn main() {
             list_blobs,
             delete_blob,
             flush_ack,
-            animate_height,
-            set_window_alpha
+            set_window_alpha,
+            log_error
         ])
         .run(tauri::generate_context!())
         .expect("error while running stickynote");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_log_writes_a_line() {
+        let dir = std::env::temp_dir().join(format!("sn-logtest-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        append_log(&dir, "hello world");
+        let content = fs::read_to_string(dir.join("stickynote.log")).unwrap();
+        assert!(content.contains("hello world"), "log line not written: {content:?}");
+        assert!(content.starts_with('['), "missing timestamp prefix: {content:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

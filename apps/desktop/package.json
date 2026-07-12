@@ -1,6 +1,6 @@
 {
   "name": "@stickynote/desktop",
-  "version": "0.3.0",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "description": "stickynote — local-first rich-text sticky-note desktop app (Tauri 2 + Tiptap + Yjs + @stickynote/core).",

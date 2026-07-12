@@ -20,7 +20,9 @@ import { perDocKey } from './workspaceKey.js'
  */
 
 const FRAME_NONCE_LEN = 24
-const RELAY_ORIGIN = Symbol('stickynote.encrypted.relay')
+/** Yjs update origin for frames applied FROM the relay/transport. Consumers (e.g. the note window)
+ *  compare against it to tell a remote merge from a local edit. */
+export const RELAY_ORIGIN = Symbol('stickynote.encrypted.relay')
 // Grace before a re-seed snapshot fires after (re)connect. The delay is load-bearing: it lets the
 // relay's replay of OTHER devices' state merge into this doc FIRST, so the compacting snapshot
 // reflects the MERGED state and can never drop a peer's concurrent edits from the relay's catch-up

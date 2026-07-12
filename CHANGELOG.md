@@ -2,6 +2,20 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [0.4.3] — 2026-07-12
+
+### Fixed
+- **Image insert cap corrected** — the max inserted-image size is now 5 MiB (was 6 MiB). A 6 MiB image's base64 landed at exactly the relay's 8 MiB payload cap and, with the JSON envelope + AEAD nonce/tag, was rejected — so a max-size image inserted locally but silently never synced (cross-model review, Fable).
+- **"Recently edited" no longer drifts to "last received"** — only a LOCAL edit bumps a note's `updatedAt` now; a relayed remote merge no longer re-echoes an index update from every device that merely received the edit (cross-model review, Fable).
+
+### Changed
+- **Production error surface** — uncaught webview errors (`window.onerror` / `unhandledrejection`) and Rust panics are routed to the OS log (Console.app / `log show`), so a bundled app's silent failures are diagnosable after the fact.
+- **CI quality gate** — a new `ci.yml` runs typecheck + the core/relay test suites + `cargo check` on every branch push and PR (installers stay on the `v*` tag in `release.yml`).
+- Version declarations aligned across `package.json` (root + desktop), `Cargo.toml`, `tauri.conf.json`, and the README to `0.4.3`.
+
+### Removed
+- Dead `animate_height` command (~50 lines of unused `unsafe` objc2) and its `objc2-foundation` dependency.
+
 ## [0.4.2] — 2026-07-11
 
 ### Changed

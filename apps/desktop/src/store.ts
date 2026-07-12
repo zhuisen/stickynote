@@ -118,3 +118,22 @@ export async function flushAck(): Promise<void> {
 export async function setWindowAlpha(alpha: number): Promise<void> {
   await call('set_window_alpha', { alpha })
 }
+
+/** Route an UNCAUGHT webview error to the OS log (Console.app / `log show`) so a bundled app's
+ * silent failures are diagnosable after the fact. Best-effort — never throws. */
+export function reportError(where: string, err: unknown): void {
+  const raw = err instanceof Error ? `${err.message}\n${err.stack ?? ''}` : String(err)
+  // cap the line — a content-shaped error (e.g. ProseMirror "invalid content …") can embed note text;
+  // the on-disk note is already plaintext (same local trust domain), but keep the log bounded + tidy
+  const msg = raw.length > 2000 ? `${raw.slice(0, 2000)}…` : raw
+  // eslint-disable-next-line no-console
+  console.error(`[${where}]`, err)
+  if (PERSISTENT) void invoke('log_error', { msg: `${where}: ${msg}` }).catch(() => {})
+}
+
+/** Install window.onerror + unhandledrejection hooks that funnel to reportError. Call once per window. */
+export function installErrorHooks(scope: string): void {
+  if (typeof window === 'undefined') return
+  window.addEventListener('error', (e) => reportError(`${scope}:onerror`, e.error ?? `${e.message} @ ${e.filename}:${e.lineno}`))
+  window.addEventListener('unhandledrejection', (e) => reportError(`${scope}:unhandledrejection`, e.reason))
+}

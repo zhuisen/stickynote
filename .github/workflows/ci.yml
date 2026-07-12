@@ -1,0 +1,53 @@
+name: ci
+
+# Fast quality gate on every branch push + PR: typecheck all packages, run the core + relay test
+# suites, and cargo check the Rust backend. Release builds (installers, all platforms) stay in
+# release.yml on a v* tag — this only guards correctness so a refactor can't silently break the
+# 46 tests that pin the CRDT / crypto / sync-protocol behavior.
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+# one run per ref — cancel a superseded run and don't double-run a same-repo branch's PR + push
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4 # version comes from package.json "packageManager"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './apps/desktop/src-tauri -> target'
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Typecheck (core / relay / desktop)
+        run: |
+          pnpm --filter @stickynote/core exec tsc --noEmit
+          pnpm --filter @stickynote/relay exec tsc --noEmit
+          pnpm --filter @stickynote/desktop exec tsc --noEmit
+
+      - name: Test (core + relay)
+        run: |
+          pnpm --filter @stickynote/core test
+          pnpm --filter @stickynote/relay test
+
+      # build the frontend so `tauri::generate_context!()` finds ../dist, then check the Rust backend
+      - name: Cargo check (Rust backend)
+        run: |
+          pnpm --filter @stickynote/desktop build
+          cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml

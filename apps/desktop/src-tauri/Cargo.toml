@@ -1,6 +1,6 @@
 [package]
 name = "stickynote-desktop"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 description = "stickynote — local-first rich-text sticky-note desktop app"
 authors = ["stickynote"]
@@ -16,10 +16,9 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# native macOS smooth window resize (NSWindow setFrame:animate:)
+# native macOS per-window opacity (NSWindow.alphaValue) + activation policy
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
 
 # Windows per-window opacity (WS_EX_LAYERED + SetLayeredWindowAttributes)
 [target.'cfg(target_os = "windows")'.dependencies]
