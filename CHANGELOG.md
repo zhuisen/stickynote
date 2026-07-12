@@ -2,7 +2,10 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
-## [0.4.3] — 2026-07-12
+## [0.4.3] — 2026-07-13
+
+### New
+- **Tray menu global actions** — the menu-bar (tray) icon's menu now carries quick全局 actions: 隐藏所有便签 / 显示所有便签 (hide/show every open note), 全部折叠 / 全部展开, and 前置全部窗口, alongside 新建便签 / 便签列表 / 退出. It shows on both left- and right-click.
 
 ### Fixed
 - **Image insert cap corrected** — the max inserted-image size is now 5 MiB (was 6 MiB). A 6 MiB image's base64 landed at exactly the relay's 8 MiB payload cap and, with the JSON envelope + AEAD nonce/tag, was rejected — so a max-size image inserted locally but silently never synced (cross-model review, Fable).

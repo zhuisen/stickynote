@@ -522,6 +522,21 @@ async function bringAllToFront(): Promise<void> {
     }
   }
 }
+/** Tray「隐藏所有便签」— hide every open note window (kept alive; restored by 显示所有便签). */
+async function hideAll(): Promise<void> {
+  for (const m of manifest.filter((x) => x.open)) {
+    const w = await WebviewWindow.getByLabel(`sticky-${m.id}`)
+    if (w) await w.hide().catch((e: unknown) => console.error('[hideAll]', e))
+  }
+}
+/** Tray「显示所有便签」— show every open note again, re-creating any whose window was lost. */
+async function showAll(): Promise<void> {
+  for (const m of manifest.filter((x) => x.open)) {
+    const w = await WebviewWindow.getByLabel(`sticky-${m.id}`)
+    if (w) await w.show().catch((e: unknown) => console.error('[showAll]', e))
+    else await openSticky(m)
+  }
+}
 // ---------- events ----------
 app.addEventListener('click', (e) => {
   const btn = (e.target as HTMLElement).closest('button')
@@ -659,8 +674,10 @@ if (PERSISTENT) {
   void listen<MetaPatch>(EV_META, (e) => mergeMeta(e.payload.id, e.payload.patch))
   void listen<{ id: string }>(EV_CLOSED, (e) => mergeMeta(e.payload.id, { open: false }))
   void listen<{ id: string }>(EV_DELETE, (e) => void removeNote(e.payload.id)) // ⌘W in a sticky (already confirmed there)
-  void listen<string>('manager:win', (e) => handleManagerWin(e.payload)) // 窗口 menu global ops
+  void listen<string>('manager:win', (e) => handleManagerWin(e.payload)) // 窗口 menu + tray global ops
   void listen('tray:new', () => void createSticky())
+  void listen('tray:hideall', () => void hideAll()) // tray 右键「隐藏所有便签」
+  void listen('tray:showall', () => void showAll()) // tray 右键「显示所有便签」
   void listen('app:quit', async () => {
     window.clearTimeout(saveTimer)
     try {

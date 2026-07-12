@@ -495,12 +495,27 @@ fn main() {
                 }
             }
 
-            // tray icon with a small menu: new sticky / show manager / quit
+            // tray icon menu (shows on left- AND right-click on macOS): new + quick全局 ops + quit.
             let new_i = MenuItemBuilder::with_id("new", "新建便签").build(app)?;
+            let hideall_i = MenuItemBuilder::with_id("hideall", "隐藏所有便签").build(app)?;
+            let showall_i = MenuItemBuilder::with_id("showall", "显示所有便签").build(app)?;
+            let collapseall_i = MenuItemBuilder::with_id("collapseall", "全部折叠").build(app)?;
+            let expandall_i = MenuItemBuilder::with_id("expandall", "全部展开").build(app)?;
+            let fronts_i = MenuItemBuilder::with_id("fronts", "前置全部窗口").build(app)?;
             let show_i = MenuItemBuilder::with_id("show", "便签列表").build(app)?;
             let quit_i = MenuItemBuilder::with_id("quit", "退出").build(app)?;
             let menu = MenuBuilder::new(app)
-                .items(&[&new_i, &show_i, &quit_i])
+                .item(&new_i)
+                .separator()
+                .item(&hideall_i)
+                .item(&showall_i)
+                .separator()
+                .item(&collapseall_i)
+                .item(&expandall_i)
+                .item(&fronts_i)
+                .separator()
+                .item(&show_i)
+                .item(&quit_i)
                 .build()?;
             let icon = app
                 .default_window_icon()
@@ -513,6 +528,22 @@ fn main() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "new" => {
                         let _ = app.emit("tray:new", ());
+                    }
+                    "hideall" => {
+                        let _ = app.emit("tray:hideall", ());
+                    }
+                    "showall" => {
+                        let _ = app.emit("tray:showall", ());
+                    }
+                    // reuse the manager's 窗口 ops (same events the native menu bar emits)
+                    "collapseall" => {
+                        let _ = app.emit("manager:win", "collapseall".to_string());
+                    }
+                    "expandall" => {
+                        let _ = app.emit("manager:win", "expandall".to_string());
+                    }
+                    "fronts" => {
+                        let _ = app.emit("manager:win", "fronts".to_string());
                     }
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
