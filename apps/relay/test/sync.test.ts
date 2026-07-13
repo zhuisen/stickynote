@@ -5,7 +5,14 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startRelay } from '../src/server.js'
+import { WebSocket as NodeWebSocket } from 'ws'
 import { EncryptedSyncProvider, WebSocketTransport, deriveWorkspaceKey } from '@stickynote/core'
+
+// WebSocketTransport defaults to the GLOBAL WebSocket (present in the webview + Node ≥ 22). CI runs
+// on Node 20, which has no global WebSocket → `this.WS is not a constructor`. Provide the `ws` client
+// the relay already depends on; set it unconditionally so the suite exercises the same client on
+// every Node version instead of silently depending on the runner's Node.
+;(globalThis as { WebSocket?: unknown }).WebSocket = NodeWebSocket
 
 const GK = deriveWorkspaceKey('integration-test-key')
 
