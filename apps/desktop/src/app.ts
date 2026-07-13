@@ -171,6 +171,24 @@ function esc(s: string): string {
 function kindIcon(k?: string): string {
   return k === 'image' ? '📷' : k === 'task' ? '☑' : '📝'
 }
+const prefersDark = (): boolean => window.matchMedia('(prefers-color-scheme: dark)').matches
+/** stable hue 0–359 from a tag string, so the SAME tag always renders in the SAME color. */
+function tagHue(s: string): number {
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0
+  return h % 360
+}
+/** soft-tinted pill bg/fg for a tag, tuned per light/dark so the text stays legible on both. */
+function tagInlineStyle(t: string): string {
+  const h = tagHue(t)
+  return prefersDark()
+    ? `background:hsl(${h} 45% 26%);color:hsl(${h} 85% 82%)`
+    : `background:hsl(${h} 70% 93%);color:hsl(${h} 55% 34%)`
+}
+/** the little same-hue dot that leads each colored tag pill. */
+function tagDot(t: string): string {
+  return `<span class="tdot" style="background:hsl(${tagHue(t)} 70% 55%)"></span>`
+}
 /** short relative time for the list row (刚刚 / N 分钟前 / N 小时前 / 昨天 / M月D日). */
 function relTime(ts: number): string {
   const d = Date.now() - ts
@@ -189,7 +207,12 @@ function renderTagBar(): void {
   const el = $('#tagfilter')
   const list = [...all].sort()
   el.innerHTML = list.length
-    ? list.map((t) => `<button class="tagchip${t === tagFilter ? ' on' : ''}" data-tag="${esc(t)}">${esc(t)}</button>`).join('')
+    ? list
+        .map(
+          (t) =>
+            `<button class="tagchip${t === tagFilter ? ' on' : ''}" style="${tagInlineStyle(t)}" data-tag="${esc(t)}">${tagDot(t)}${esc(t)}</button>`,
+        )
+        .join('')
     : ''
 }
 function renderList(): void {
@@ -212,11 +235,13 @@ function renderList(): void {
         const dot = m.open ? '<span class="open-dot" title="已在桌面"></span>' : ''
         const title = esc(m.title || '新便签')
         const preview = esc(m.preview ?? '')
-        const tags = (m.tags ?? []).map((t) => `<span class="row-tag">${esc(t)}</span>`).join('')
+        const tags = (m.tags ?? [])
+          .map((t) => `<span class="row-tag" style="${tagInlineStyle(t)}">${tagDot(t)}${esc(t)}</span>`)
+          .join('')
         const id = esc(m.id) // ids can come from a synced peer — escape before the data-* attrs
         return `<div class="row" data-id="${id}">
           <button class="row-open" data-open="${id}">
-            <span class="cdot" style="background:${c}"></span>
+            <span class="swatch" style="background:${c}"></span>
             <span class="row-main">
               <span class="row-line1"><span class="row-kind">${kindIcon(m.kind)}</span><span class="row-t">${title}</span>${dot}</span>
               <span class="row-sub"><span class="row-prev">${preview}</span><span class="row-time">${relTime(m.updatedAt)}</span></span>
@@ -657,6 +682,9 @@ $('#search').addEventListener('input', (e) => {
   query = (e.target as HTMLInputElement).value
   renderList()
 })
+// tag colors are computed per light/dark in JS (the manager follows the system theme), so re-render
+// the list when the system flips appearance to recolor every pill.
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => renderList())
 
 // Windows/Linux: no native menu bar → mirror the manager's ⌘N accelerator in JS
 if (!IS_MAC) {
@@ -767,8 +795,19 @@ if (PERSISTENT) {
   void listen<{ id: string }>(EV_DELETE, (e) => void removeNote(e.payload.id)) // ⌘W in a sticky (already confirmed there)
   void listen<string>('manager:win', (e) => handleManagerWin(e.payload)) // 窗口 menu + tray global ops
   void listen('tray:new', () => void createSticky())
-  void listen('tray:hideall', () => void hideAll()) // tray 右键「隐藏所有便签」
-  void listen('tray:showall', () => void showAll()) // tray 右键「显示所有便签」
+  void listen('tray:hideall', () => void hideAll()) // popover「隐藏所有」button
+  void listen('tray:showall', () => void showAll()) // popover「显示所有」button
+  // popover「最近便签」→ open that note (reuse openSticky so cascade/dedupe/fold all apply)
+  void listen<{ id: string }>('tray:open', (e) => {
+    const m = find(e.payload.id)
+    if (!m) return
+    if (!m.open) {
+      m.open = true
+      persist()
+      renderList()
+    }
+    void openSticky(m)
+  })
   void listen('app:quit', async () => {
     window.clearTimeout(saveTimer)
     try {

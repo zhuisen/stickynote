@@ -58,9 +58,11 @@ body:not(.sticky) { background: var(--bg); color: var(--fg); overflow: hidden; }
 /* tag filter chips above the list — click one to filter, click again to clear */
 .mgr-tags { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 2px 8px; }
 .mgr-tags:empty { display: none; }
-.tagchip { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--muted); cursor: pointer; }
-.tagchip:hover { border-color: var(--muted); color: var(--fg); }
-.tagchip.on { background: var(--accent); border-color: var(--accent); color: #1d1d1f; }
+/* colored tag pills — bg/fg come from an inline hsl() computed per-tag in app.ts (tagInlineStyle) */
+.tagchip { font-size: 11px; padding: 2px 9px 2px 7px; border-radius: 999px; border: 1px solid transparent; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+.tagchip:hover { filter: brightness(1.06); }
+.tagchip.on { outline: 2px solid currentColor; outline-offset: -1px; font-weight: 600; }
+.tdot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .mgr-list { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
 .row { display: flex; align-items: center; border-radius: 9px; }
 .row:hover { background: rgba(0, 0, 0, 0.05); }
@@ -70,7 +72,8 @@ body:not(.sticky) { background: var(--bg); color: var(--fg); overflow: hidden; }
   border: none; background: transparent; color: var(--fg); padding: 7px 6px 7px 10px; font-size: 13px;
   min-width: 0;
 }
-.cdot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.12); flex: none; margin-top: 3px; }
+/* left color band — the note's own color, spanning the row height (replaces the old round dot) */
+.swatch { width: 4px; align-self: stretch; min-height: 30px; border-radius: 3px; flex: none; }
 .open-dot { width: 6px; height: 6px; border-radius: 50%; background: #34c759; flex: none; margin-top: 5px; }
 /* richer list row: line 1 = kind icon + title; line 2 = preview + time; line 3 = tag chips */
 .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -81,8 +84,9 @@ body:not(.sticky) { background: var(--bg); color: var(--fg); overflow: hidden; }
 .row-prev { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--muted); }
 .row-time { flex: none; font-size: 10.5px; color: var(--muted); opacity: 0.85; }
 .row-tags { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 2px; }
-.row-tag { font-size: 10px; line-height: 1.5; padding: 0 6px; border-radius: 6px; background: rgba(0, 0, 0, 0.07); color: var(--muted); }
-@media (prefers-color-scheme: dark) { .row-tag { background: rgba(255, 255, 255, 0.1); } }
+/* colored row tag pills — bg/fg from inline hsl() (tagInlineStyle), matching the filter chips */
+.row-tag { font-size: 10px; line-height: 1.6; padding: 1px 6px 1px 5px; border-radius: 6px; display: inline-flex; align-items: center; gap: 4px; }
+.row-tag .tdot { width: 6px; height: 6px; }
 .row-x { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 4px 10px; opacity: 0.4; }
 .row:hover .row-x { opacity: 1; }
 .row-x:hover { color: #ff453a; }
@@ -240,3 +244,55 @@ body.collapsed .x { opacity: 1; padding: 0 7px; font-size: 13px; }
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
 }
 .linkbar input:focus { border-color: #0a66c2; }
+
+/* ===================== TRAY POPOVER (popover.html) ===================== */
+/* the window is transparent + borderless; the .tpop card floats inside with a 14px margin so its
+   drop-shadow has room. All rules are scoped under body.popover to avoid clashing with the manager
+   (.pop is already the sticky color bubble; .item/.b/.h etc. are generic). */
+body.popover { background: transparent; color: var(--fg); overflow: hidden; -webkit-user-select: none; user-select: none; }
+.tpop {
+  margin: 14px; width: 272px; border-radius: 16px; padding: 10px;
+  display: flex; flex-direction: column; gap: 8px;
+  background: rgba(255, 255, 255, 0.96); border: 1px solid var(--line);
+  box-shadow: 0 16px 46px rgba(0, 0, 0, 0.32);
+  -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px);
+}
+@media (prefers-color-scheme: dark) { .tpop { background: rgba(38, 38, 43, 0.96); } }
+body.popover .grp { background: #f2f2f4; border-radius: 12px; overflow: hidden; }
+@media (prefers-color-scheme: dark) { body.popover .grp { background: #303036; } }
+
+body.popover .head { padding: 12px 13px; }
+body.popover .head-top { display: flex; align-items: center; }
+body.popover .head-top .t { font-size: 14.5px; font-weight: 680; }
+body.popover .grow { flex: 1; }
+body.popover .link { border: none; background: transparent; color: #0a84ff; font-size: 12.5px; cursor: pointer; padding: 2px 5px; border-radius: 6px; }
+body.popover .link:hover { background: rgba(10, 132, 255, 0.14); }
+body.popover .sub { font-size: 12px; color: var(--muted); margin-top: 8px; display: flex; align-items: center; gap: 6px; }
+body.popover .sdot { width: 7px; height: 7px; border-radius: 50%; background: #c7c7cc; flex: none; }
+body.popover .sdot.on { background: #34c759; }
+body.popover .rec { font-size: 12px; color: var(--muted); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.popover .rec b { color: var(--fg); font-weight: 560; }
+
+body.popover .two { display: flex; }
+body.popover .two .b { flex: 1; border: none; background: transparent; color: var(--fg); padding: 14px 8px; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; cursor: pointer; }
+body.popover .two .b:hover { background: rgba(127, 127, 127, 0.12); }
+body.popover .two .sep { width: 1px; background: var(--line); margin: 10px 0; }
+body.popover .ic { font-size: 15px; line-height: 1; }
+
+body.popover .item { width: 100%; border: none; background: transparent; color: var(--fg); display: flex; align-items: center; gap: 11px; padding: 11px 13px; cursor: pointer; font-size: 13px; text-align: left; }
+body.popover .item:hover { background: rgba(127, 127, 127, 0.12); }
+body.popover .item .ic { width: 18px; text-align: center; opacity: 0.85; }
+body.popover .item .chev { color: var(--muted); font-size: 11px; }
+body.popover .item.danger:hover { color: #ff453a; }
+body.popover .divi { height: 1px; background: var(--line); margin: 0 13px; }
+
+body.popover .recwrap { padding: 9px 11px 5px; }
+body.popover .recwrap .h { font-size: 10.5px; color: var(--muted); letter-spacing: 0.4px; margin: 0 2px 7px; }
+body.popover .note { width: 100%; border: none; background: transparent; color: var(--fg); display: flex; align-items: center; gap: 9px; padding: 6px 5px; border-radius: 9px; cursor: pointer; text-align: left; }
+body.popover .note:hover { background: rgba(127, 127, 127, 0.12); }
+body.popover .note .sw { width: 4px; align-self: stretch; min-height: 24px; border-radius: 3px; flex: none; }
+body.popover .note .nm { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+body.popover .note .nt { font-size: 12.5px; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.popover .ntags { display: flex; flex-wrap: wrap; gap: 4px; }
+body.popover .ptag { font-size: 10px; font-weight: 560; padding: 1px 7px 1px 5px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
+body.popover .ptag .tdot { width: 6px; height: 6px; }

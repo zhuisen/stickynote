@@ -1,7 +1,8 @@
 # stickynote 功能缺口分析 + 路线图（2026-06-21）
 
 > **✅ 已落地（2026-06-21 formatting batch）**：Link `⌘K`（+autolink/粘贴自动链接）、Highlight `⌘⇧H`、文字颜色（7 色+默认）、行内代码 `⌘E`、代码块 `⌥⌘C`、引用、分隔线 `⌥⌘-`、标题 1/2/3 `⌥⌘1/2/3`、复制为纯文本 `⌘⇧C`。字号 `⌘=`/`⌘-` 与折叠持久化此前已做。
-> **待办**：Find-in-note `⌘F`、List indent 键 `⌘]`/`⌘[`、Move list item、Duplicate `⌘D`、Window translucency(L)、以及 P2 全局列表/搜索/sync/reminders。
+> **✅ 已落地（0.4.4 / 0.5.0）**：Tags/labels（右键 标签…，多对多、跨设备同步；0.5.0 彩色 pill + 过滤条 + 列表行内 chip）、富列表行（类型图标 / 预览 / 相对时间 / 便签色条）、菜单栏 popover 卡片面板（取代原生托盘菜单，左右键皆开）、Search all notes（列表搜索匹配标题 / 正文 / tag）。
+> **待办**：Find-in-note `⌘F`、List indent 键 `⌘]`/`⌘[`、Move list item、Duplicate `⌘D`、以及 P2 reminders/pin。
 > **Link 已知限制**：`openOnClick:false`，链接只存样式不在编辑器内打开（避免点击劫持 webview）；"点击外部打开"需 opener 插件，列为小跟进。
 
 
@@ -36,7 +37,7 @@ S=Tiptap mark/ext，M=新 node/schema，L=window/native/OS 或 sync/backend。
 | Auto-link typed URL | MS, Stickies, Notezilla | media | ❌ | (自动) | S |
 | Text alignment L/C/R | Apple Notes, Stickies, Standard Notes | formatting | ❌ | `Cmd+{ \| }` | S |
 | Table | Apple Notes, Bear, Notesnook | formatting | ❌ | `Opt+Cmd+T` | M |
-| Tags / labels | Apple Notes, Bear, Keep, Notezilla | organization | ❌ | inline `#` | M |
+| Tags / labels | Apple Notes, Bear, Keep, Notezilla | organization | ✅ 0.4.4/0.5.0 | 右键 标签…（彩色 pill + 过滤条 + 跨设备同步） | M |
 | Date/time reminder | Notezilla, Keep, Standard Notes, Zhorn | reminders | ❌ | (UI) | L |
 | Search all notes | 几乎全部 | search | ❌ | `Opt+Cmd+F` | M+ |
 | Cross-device sync | 几乎全部 | sync | ❌ (core有未接) | — | L |
@@ -64,7 +65,7 @@ S=Tiptap mark/ext，M=新 node/schema，L=window/native/OS 或 sync/backend。
 - **Window translucency** (L) — Apple Stickies 招牌，便签气质强相关
 
 ### P2 — 加分 / 差异化
-- Table (M) · Tags/labels (M) · Centralized notes list/dashboard (L)
+- Table (M) · ~~Tags/labels (M)~~ ✅ 0.5.0 · Centralized notes list/dashboard (L)
 - Search all notes (M+) · Reminder/alarm (L) · Pin to top (L)
 - Cross-device sync (L, core 已有未接) · Text alignment (S) · Markdown/txt 导出 (S→M)
 

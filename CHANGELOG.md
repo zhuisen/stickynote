@@ -2,6 +2,15 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [0.5.0] — 2026-07-13
+
+### New
+- **Visualized colored tags** — every tag now renders as a colored pill (a stable hue derived from the tag name, so the same label is always the same color), with a matching dot, in the manager's filter bar and on each list row. Colors are tuned separately for light/dark and recolor live when the system appearance flips. The note's own color also shows as a slim band down the left of each row.
+- **Tray popover panel** — left-clicking the menu-bar icon now opens a rounded, WPS-style card panel instead of the plain system menu: a status header (note count · sync state · most-recent note), side-by-side 隐藏所有 / 显示所有 buttons, a 新建 / 全部折叠 / 全部展开 / 前置全部窗口 / 退出 list, and a 最近便签 section (recent notes with their colored tags — click to open). It positions itself under the icon (flipping above it on a bottom taskbar), follows the monitor under the icon on multi-display / mixed-DPI setups, and dismisses on blur or Esc. Either mouse button opens the panel — there is no separate native tray menu. Cross-model reviewed (Fable): fixed a quit-handshake stall (the new window inflated the ack target without acking) and hardened multi-monitor / Windows vertical positioning.
+
+### Changed
+- Version declarations aligned across `package.json` (root + desktop), `Cargo.toml`, `tauri.conf.json`, and the README to `0.5.0`.
+
 ## [0.4.4] — 2026-07-13
 
 ### New

@@ -11,7 +11,7 @@ export default defineConfig({
     target: 'es2022',
     emptyOutDir: true,
     rollupOptions: {
-      input: { main: r('./index.html'), sticky: r('./sticky.html') },
+      input: { main: r('./index.html'), sticky: r('./sticky.html'), popover: r('./popover.html') },
     },
   },
 })

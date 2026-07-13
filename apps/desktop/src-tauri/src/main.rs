@@ -11,8 +11,13 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+// MenuBuilder/MenuItemBuilder are now used ONLY by the macOS native menu bar (the tray dropped its
+// native menu — the popover panel replaces it), so gate the import to avoid an unused-import warning
+// on Windows.
+#[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
@@ -336,6 +341,65 @@ fn begin_quit(app: &tauri::AppHandle) {
     });
 }
 
+/// Popover「退出」→ the same flush handshake as ⌘Q (never a bare exit; there's no tray menu anymore).
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    begin_quit(&app);
+}
+
+/// When the tray popover was last auto-hidden (blur or a toggle-close). A tray left-click that
+/// arrives immediately after a blur-hide (i.e. the very click that dismissed a focused popover)
+/// must NOT reopen it — otherwise the panel flickers instead of toggling shut.
+static POPOVER_LAST_HIDE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn stamp_popover_hide() {
+    if let Ok(mut g) = POPOVER_LAST_HIDE.lock() {
+        *g = Some(Instant::now());
+    }
+}
+
+/// True if the popover was auto-hidden within the last 250ms — used to absorb the blur-then-click
+/// double event (the very click that dismissed a focused popover must not immediately reopen it).
+fn popover_recently_hidden() -> bool {
+    if let Ok(g) = POPOVER_LAST_HIDE.lock() {
+        if let Some(t) = *g {
+            return t.elapsed() < Duration::from_millis(250);
+        }
+    }
+    false
+}
+
+/// Position the popover panel next to the tray icon (all args PHYSICAL px) and show + focus it.
+/// `mon` = the bounds (mx, my, mw, mh) of the monitor UNDER the icon, so a multi-display / mixed-DPI
+/// setup places the panel on the right screen instead of teleporting it to the primary. Defaults to
+/// below the icon (macOS menu bar at top); if that would overflow the monitor's bottom (a Windows
+/// bottom taskbar), it flips ABOVE the icon. Both axes are clamped to the monitor. The webview
+/// reloads its manifest on the `popover:show` event so counts/recent notes are always fresh.
+fn place_popover(win: &tauri::WebviewWindow, icon_x: f64, icon_y: f64, icon_w: f64, icon_h: f64, mon: Option<(f64, f64, f64, f64)>) {
+    let scale = win.scale_factor().unwrap_or(1.0);
+    // outer_size is the last size fit() left (config 460 on the first show); good enough for the
+    // flip/clamp decision — JS resizes to the exact content height right after show.
+    let (pw, ph) = win
+        .outer_size()
+        .map(|s| (s.width as f64, s.height as f64))
+        .unwrap_or((300.0 * scale, 460.0 * scale));
+    let gap = 2.0 * scale;
+    let mut x = icon_x + icon_w / 2.0 - pw / 2.0;
+    let mut y = icon_y + icon_h + gap; // default: below the icon
+    if let Some((mx, my, mw, mh)) = mon {
+        let pad = 4.0 * scale;
+        if y + ph > my + mh - pad {
+            y = icon_y - ph - gap; // would overflow the bottom → flip above the icon
+        }
+        x = x.clamp(mx + pad, (mx + mw - pw - pad).max(mx + pad));
+        y = y.clamp(my + pad, (my + mh - ph - pad).max(my + pad));
+    }
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = win.show();
+    let _ = win.set_focus();
+    let _ = win.emit("popover:show", ());
+}
+
 /// Set this window's overall opacity (1.0 = opaque, <1.0 = translucent). macOS NSWindow.alphaValue;
 /// Windows WS_EX_LAYERED + SetLayeredWindowAttributes — uniform see-through translucency
 /// (Apple Stickies「半透明」+ the global fade shortcut). Toggled per note.
@@ -495,28 +559,8 @@ fn main() {
                 }
             }
 
-            // tray icon menu (shows on left- AND right-click on macOS): new + quick全局 ops + quit.
-            let new_i = MenuItemBuilder::with_id("new", "新建便签").build(app)?;
-            let hideall_i = MenuItemBuilder::with_id("hideall", "隐藏所有便签").build(app)?;
-            let showall_i = MenuItemBuilder::with_id("showall", "显示所有便签").build(app)?;
-            let collapseall_i = MenuItemBuilder::with_id("collapseall", "全部折叠").build(app)?;
-            let expandall_i = MenuItemBuilder::with_id("expandall", "全部展开").build(app)?;
-            let fronts_i = MenuItemBuilder::with_id("fronts", "前置全部窗口").build(app)?;
-            let show_i = MenuItemBuilder::with_id("show", "便签列表").build(app)?;
-            let quit_i = MenuItemBuilder::with_id("quit", "退出").build(app)?;
-            let menu = MenuBuilder::new(app)
-                .item(&new_i)
-                .separator()
-                .item(&hideall_i)
-                .item(&showall_i)
-                .separator()
-                .item(&collapseall_i)
-                .item(&expandall_i)
-                .item(&fronts_i)
-                .separator()
-                .item(&show_i)
-                .item(&quit_i)
-                .build()?;
+            // The tray icon opens the WPS-style popover panel on EITHER click — no native menu
+            // anymore (the popover carries every action: 新建 / 隐藏·显示所有 / 折叠·展开 / 前置 / 列表 / 退出).
             let icon = app
                 .default_window_icon()
                 .cloned()
@@ -524,35 +568,56 @@ fn main() {
             TrayIconBuilder::with_id("tray")
                 .icon(icon)
                 .tooltip("stickynote")
-                .menu(&menu)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "new" => {
-                        let _ = app.emit("tray:new", ());
-                    }
-                    "hideall" => {
-                        let _ = app.emit("tray:hideall", ());
-                    }
-                    "showall" => {
-                        let _ = app.emit("tray:showall", ());
-                    }
-                    // reuse the manager's 窗口 ops (same events the native menu bar emits)
-                    "collapseall" => {
-                        let _ = app.emit("manager:win", "collapseall".to_string());
-                    }
-                    "expandall" => {
-                        let _ = app.emit("manager:win", "expandall".to_string());
-                    }
-                    "fronts" => {
-                        let _ = app.emit("manager:win", "fronts".to_string());
-                    }
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                .on_tray_icon_event(|tray, event| {
+                    use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+                    if let TrayIconEvent::Click {
+                        button,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        ..
+                    } = event
+                    {
+                        // either button opens/toggles the popover — no native menu to show
+                        if !matches!(button, MouseButton::Left | MouseButton::Right) {
+                            return;
                         }
+                        let Some(win) = tray.app_handle().get_webview_window("popover") else {
+                            return;
+                        };
+                        // click while open → dismiss
+                        if win.is_visible().unwrap_or(false) {
+                            stamp_popover_hide();
+                            let _ = win.hide();
+                            return;
+                        }
+                        if popover_recently_hidden() {
+                            return; // the click that just dismissed a focused popover — don't reopen
+                        }
+                        // rough icon center (popover's own scale) only to FIND the monitor under it;
+                        // then re-convert the rect with THAT monitor's scale (fixes mixed-DPI drift).
+                        // rect's type tauri::tray::Rect is private, so we only ever touch its fields.
+                        let s0 = win.scale_factor().unwrap_or(1.0);
+                        let p0 = rect.position.to_physical::<f64>(s0);
+                        let z0 = rect.size.to_physical::<f64>(s0);
+                        let (cx, cy) = (p0.x + z0.width / 2.0, p0.y + z0.height / 2.0);
+                        let mut mon: Option<(f64, f64, f64, f64)> = None;
+                        let mut scale = s0;
+                        if let Ok(mons) = win.available_monitors() {
+                            for m in mons {
+                                let mp = m.position();
+                                let ms = m.size();
+                                let (mx, my, mw, mh) = (mp.x as f64, mp.y as f64, ms.width as f64, ms.height as f64);
+                                if cx >= mx && cx < mx + mw && cy >= my && cy < my + mh {
+                                    mon = Some((mx, my, mw, mh));
+                                    scale = m.scale_factor();
+                                    break;
+                                }
+                            }
+                        }
+                        let ip = rect.position.to_physical::<f64>(scale);
+                        let is = rect.size.to_physical::<f64>(scale);
+                        place_popover(&win, ip.x, ip.y, is.width, is.height, mon);
                     }
-                    "quit" => begin_quit(app),
-                    _ => {}
                 })
                 .build(app)?;
 
@@ -584,6 +649,18 @@ fn main() {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = e {
                         api.prevent_close();
                         let _ = m.hide();
+                    }
+                });
+            }
+
+            // popover dismisses when it loses focus (click anywhere else) — standard menu-panel
+            // behavior; the stamp lets a tray click that CAUSED the blur avoid instantly reopening it.
+            if let Some(pop) = app.get_webview_window("popover") {
+                let p = pop.clone();
+                pop.on_window_event(move |e| {
+                    if let tauri::WindowEvent::Focused(false) = e {
+                        stamp_popover_hide();
+                        let _ = p.hide();
                     }
                 });
             }
@@ -820,6 +897,7 @@ fn main() {
             delete_blob,
             flush_ack,
             set_window_alpha,
+            quit_app,
             log_error
         ])
         .run(tauri::generate_context!())
