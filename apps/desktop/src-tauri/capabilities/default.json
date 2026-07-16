@@ -25,6 +25,9 @@
     "core:window:allow-outer-size",
     "core:window:deny-internal-toggle-maximize",
     "dialog:default",
-    "core:menu:default"
+    "core:menu:default",
+    "autostart:allow-enable",
+    "autostart:allow-disable",
+    "autostart:allow-is-enabled"
   ]
 }

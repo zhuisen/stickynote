@@ -491,6 +491,13 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        // launch-at-login (opt-in via the popover ⚙). macOS uses a LaunchAgent (no System Events
+        // prompt); Windows uses the registry Run key. The autostart entry points at the installed
+        // .app / .exe, so it only fires for a real install, not a dev run.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         // native menu bar events (格式/颜色/新建) -> focused sticky editor. The tray menu has
         // its own handler; ids are disjoint ("fmt:"/"color:"/"note:" here vs new/show/quit there).
         .on_menu_event(|app, event| {
@@ -560,7 +567,7 @@ fn main() {
             }
 
             // The tray icon opens the WPS-style popover panel on EITHER click — no native menu
-            // anymore (the popover carries every action: 新建 / 隐藏·显示所有 / 折叠·展开 / 前置 / 列表 / 退出).
+            // anymore (the popover carries every action: 新建 / 隐藏·显示所有 / 折叠·展开 / 前置 / 列表 / 设置 / 退出).
             let icon = app
                 .default_window_icon()
                 .cloned()

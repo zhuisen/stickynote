@@ -726,14 +726,18 @@ let ctxMenuPromise: Promise<Menu> | null = null
 function buildContextMenu(): Promise<Menu> {
   return Menu.new({
     items: [
-      { text: '加粗', action: () => runFormat('bold') },
-      { text: '斜体', action: () => runFormat('italic') },
-      { text: '下划线', action: () => runFormat('underline') },
-      { text: '删除线', action: () => runFormat('strike') },
-      { text: '高亮', action: () => runFormat('highlight') },
-      { text: '行内代码', action: () => runFormat('code') },
+      // accelerator = the shortcut HINT (Tauri renders it right-aligned, ⌘ on macOS / Ctrl on
+      // Windows). It only labels the item; the real binding lives in Tiptap's keymap (formatting)
+      // or the native macOS menu bar (app-level ops) — a closed popup menu's key equivalents are
+      // dormant, so this never double-fires. Items without a shortcut carry no accelerator.
+      { text: '加粗', accelerator: 'CmdOrCtrl+B', action: () => runFormat('bold') },
+      { text: '斜体', accelerator: 'CmdOrCtrl+I', action: () => runFormat('italic') },
+      { text: '下划线', accelerator: 'CmdOrCtrl+U', action: () => runFormat('underline') },
+      { text: '删除线', accelerator: 'CmdOrCtrl+Shift+X', action: () => runFormat('strike') },
+      { text: '高亮', accelerator: 'CmdOrCtrl+Shift+H', action: () => runFormat('highlight') },
+      { text: '行内代码', accelerator: 'CmdOrCtrl+E', action: () => runFormat('code') },
       { item: 'Separator' },
-      { text: '链接…', action: () => runFormat('link') },
+      { text: '链接…', accelerator: 'CmdOrCtrl+K', action: () => runFormat('link') },
       {
         text: '文字颜色',
         items: [
@@ -749,24 +753,27 @@ function buildContextMenu(): Promise<Menu> {
         ],
       },
       { item: 'Separator' },
-      { text: '标题 1', action: () => runFormat('h1') },
-      { text: '标题 2', action: () => runFormat('h2') },
-      { text: '标题 3', action: () => runFormat('h3') },
+      { text: '标题 1', accelerator: 'CmdOrCtrl+Alt+1', action: () => runFormat('h1') },
+      { text: '标题 2', accelerator: 'CmdOrCtrl+Alt+2', action: () => runFormat('h2') },
+      { text: '标题 3', accelerator: 'CmdOrCtrl+Alt+3', action: () => runFormat('h3') },
       { item: 'Separator' },
-      { text: '项目符号', action: () => runFormat('bullet') },
-      { text: '编号列表', action: () => runFormat('ordered') },
-      { text: '勾选清单', action: () => runFormat('task') },
+      { text: '项目符号', accelerator: 'CmdOrCtrl+Shift+8', action: () => runFormat('bullet') },
+      { text: '编号列表', accelerator: 'CmdOrCtrl+Shift+7', action: () => runFormat('ordered') },
+      { text: '勾选清单', accelerator: 'CmdOrCtrl+Shift+L', action: () => runFormat('task') },
       { item: 'Separator' },
       { text: '引用', action: () => runFormat('blockquote') },
-      { text: '代码块', action: () => runFormat('codeblock') },
-      { text: '分隔线', action: () => runFormat('hr') },
+      { text: '代码块', accelerator: 'CmdOrCtrl+Alt+C', action: () => runFormat('codeblock') },
+      { text: '分隔线', accelerator: 'CmdOrCtrl+Alt+Minus', action: () => runFormat('hr') },
       { item: 'Separator' },
-      { text: '复制为纯文本', action: () => runFormat('copyplain') },
+      { text: '复制为纯文本', accelerator: 'CmdOrCtrl+Shift+C', action: () => runFormat('copyplain') },
       { item: 'Separator' },
       { text: '标签…', action: () => promptTags() },
       { item: 'Separator' },
-      { text: '浮动在最前面', action: () => void toggleOnTop() },
-      { text: '半透明', action: () => void toggleTranslucent() },
+      // fold this note down to a strip. NEW shortcut ⌥⌘. (not in the native menu) — handled by a JS
+      // keydown below so it also toggles when the strip is focused; here it's just the item + hint.
+      { text: '折叠', accelerator: 'CmdOrCtrl+Alt+Period', action: () => void toggleCollapse() },
+      { text: '浮动在最前面', accelerator: 'CmdOrCtrl+Alt+F', action: () => void toggleOnTop() },
+      { text: '半透明', accelerator: 'CmdOrCtrl+Alt+T', action: () => void toggleTranslucent() },
       {
         text: '透明度',
         items: [
@@ -778,7 +785,7 @@ function buildContextMenu(): Promise<Menu> {
         ],
       },
       { item: 'Separator' },
-      { text: '删除便签', action: () => void requestDelete() },
+      { text: '删除便签', accelerator: 'CmdOrCtrl+W', action: () => void requestDelete() },
     ],
   })
 }
@@ -816,6 +823,22 @@ if (!IS_MAC) {
     { capture: true },
   )
 }
+
+// Fold / unfold THIS note — ⌥⌘. on macOS, Ctrl+Alt+. on Windows. This is a NEW shortcut (not in the
+// native macOS menu), so handling it in JS on BOTH platforms can't double-fire an existing binding
+// the way the format keys would. `e.code === 'Period'` is layout-independent (Option can remap the
+// character on macOS). Works even when the collapsed strip is focused, so ⌥⌘. also expands it.
+window.addEventListener(
+  'keydown',
+  (e) => {
+    const mod = IS_MAC ? e.metaKey && e.altKey : e.ctrlKey && e.altKey
+    if (mod && !e.shiftKey && e.code === 'Period') {
+      e.preventDefault()
+      void toggleCollapse()
+    }
+  },
+  { capture: true },
+)
 
 // bigger resize hit-zones for the borderless window (UX-1): edges + bottom corners
 root.querySelectorAll<HTMLElement>('.rz').forEach((h) => {

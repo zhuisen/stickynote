@@ -3,14 +3,17 @@ import { LogicalSize } from '@tauri-apps/api/dpi'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { listen, emit } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
-import { loadManifest, loadSyncConfig, flushAck, installErrorHooks } from './store.js'
+import { enable as autostartEnable, disable as autostartDisable, isEnabled as autostartIsEnabled } from '@tauri-apps/plugin-autostart'
+import { loadManifest, loadSyncConfig, flushAck, installErrorHooks, reportError } from './store.js'
 import { COLORS, type NoteMeta } from './types.js'
 import './style.css'
 
 /**
  * Tray popover — the WPS-style card panel that drops from the menu-bar icon (left-click).
- * It owns NO state: on every show it re-reads the manifest from disk and re-renders, then
- * fires the SAME cross-window events the tray menu used (tray:new / tray:hideall / manager:win …)
+ * Owns lightweight in-memory UI state (notes/synced/autostartOn/settingsOpen), refreshed from disk
+ * on every show; paint() alone repaints from that state without re-reading the manifest (the
+ * settings/autostart toggle uses this). It fires the SAME cross-window events the tray menu used
+ * (tray:new / tray:hideall / manager:win …)
  * which the always-alive manager window handles. Quit goes through a Rust command so the
  * flush handshake still runs. The Rust side positions + shows/hides this window.
  */
@@ -54,8 +57,15 @@ function relTime(ts: number): string {
   return `${dt.getMonth() + 1}月${dt.getDate()}日`
 }
 
-function render(manifest: NoteMeta[], synced: boolean): void {
-  const byRecent = [...manifest].sort((a, b) => b.updatedAt - a.updatedAt)
+// popover state — refreshed from disk on each show; a settings/autostart toggle repaints from this
+// WITHOUT re-reading the manifest.
+let notes: NoteMeta[] = []
+let synced = false
+let autostartOn = false
+let settingsOpen = false
+
+function paint(): void {
+  const byRecent = [...notes].sort((a, b) => b.updatedAt - a.updatedAt)
   const recent = byRecent.slice(0, 3)
   const latest = byRecent[0]
   const status = synced ? '同步已开启' : '本地'
@@ -63,11 +73,20 @@ function render(manifest: NoteMeta[], synced: boolean): void {
     <div class="grp head">
       <div class="head-top">
         <span class="t">🗒️ stickynote</span><span class="grow"></span>
+        <button class="iconbtn${settingsOpen ? ' on' : ''}" data-act="settings" title="设置">⚙</button>
         <button class="link" data-act="list">便签列表 ›</button>
       </div>
-      <div class="sub"><span class="sdot${synced ? ' on' : ''}"></span>${manifest.length} 张便签 · ${status}</div>
+      <div class="sub"><span class="sdot${synced ? ' on' : ''}"></span>${notes.length} 张便签 · ${status}</div>
       ${latest ? `<div class="rec">最近：<b>${esc(latest.title || '新便签')}</b> · ${relTime(latest.updatedAt)}</div>` : ''}
     </div>`
+  const setCard = settingsOpen
+    ? `<div class="grp setcard">
+        <button class="item toggle" data-act="toggle-autostart">
+          <span class="ic">🚀</span><span class="grow">开机自启</span>
+          <span class="switch${autostartOn ? ' on' : ''}"><span class="knob"></span></span>
+        </button>
+      </div>`
+    : ''
   const two = `
     <div class="grp two">
       <button class="b" data-act="hideall"><span class="ic">🌙</span>隐藏所有</button>
@@ -102,7 +121,8 @@ function render(manifest: NoteMeta[], synced: boolean): void {
           .join('')}
       </div>`
     : ''
-  $('#pop').innerHTML = head + two + listCard + recCard
+  $('#pop').innerHTML = head + setCard + two + listCard + recCard
+  requestAnimationFrame(fit) // measure AFTER layout
 }
 
 /** Re-size the borderless window to hug the card (+ margin for the shadow). */
@@ -117,12 +137,27 @@ async function refresh(): Promise<void> {
   if (refreshing) return
   refreshing = true
   try {
-    const [manifest, cfg] = await Promise.all([loadManifest(), loadSyncConfig()])
-    render(manifest, !!cfg?.enabled)
-    requestAnimationFrame(fit) // measure AFTER layout
+    // isEnabled() can reject if the plugin/ACL isn't ready — never let it break the whole panel
+    const [manifest, cfg, auto] = await Promise.all([loadManifest(), loadSyncConfig(), autostartIsEnabled().catch(() => false)])
+    notes = manifest
+    synced = !!cfg?.enabled
+    autostartOn = auto
+    paint()
   } finally {
     refreshing = false
   }
+}
+
+/** Toggle launch-at-login, then re-read the real state (source of truth) and repaint. */
+async function toggleAutostart(): Promise<void> {
+  try {
+    if (autostartOn) await autostartDisable()
+    else await autostartEnable()
+    autostartOn = await autostartIsEnabled()
+  } catch (e: unknown) {
+    reportError('popover:autostart', e)
+  }
+  paint()
 }
 
 async function act(a: string): Promise<void> {
@@ -169,6 +204,15 @@ $('#pop').addEventListener('click', (e) => {
     return
   }
   const a = btn.getAttribute('data-act')
+  if (a === 'settings') {
+    settingsOpen = !settingsOpen // reveal/hide the inline settings card (keeps the popover open)
+    paint()
+    return
+  }
+  if (a === 'toggle-autostart') {
+    void toggleAutostart()
+    return
+  }
   if (a) void act(a)
 })
 
@@ -177,8 +221,12 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') void win.hide()
 })
 
-// Rust emits this right after it shows the window — reload the manifest so counts/recent are fresh.
-void listen('popover:show', () => void refresh())
+// Rust emits this right after it shows the window — reload the manifest so counts/recent are fresh,
+// and start with the settings card collapsed each time the panel opens.
+void listen('popover:show', () => {
+  settingsOpen = false
+  void refresh()
+})
 // recolor tag pills if the system flips light/dark while the panel is open (the card bg flips via
 // CSS media query; the inline pill colors are JS-computed, so re-render to keep them in step).
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => void refresh())

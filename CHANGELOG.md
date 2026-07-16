@@ -2,6 +2,16 @@
 
 All notable changes to stickynote are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow SemVer (`X.Y.Z`).
 
+## [0.6.0] — 2026-07-14
+
+### New
+- **Launch at login** — the tray popover gained a ⚙ settings button that reveals a 开机自启 (launch-at-login) toggle. When on, stickynote starts automatically when you log in — macOS via a LaunchAgent, Windows via the registry Run key (official `tauri-plugin-autostart`).
+- **Fold keyboard shortcut** — a single note folds/unfolds with `⌥⌘.` (macOS) / `Ctrl+Alt+.` (Windows), and a 折叠 item was added to the right-click menu. Previously folding one note was only possible by double-clicking its top bar.
+- **Right-click shortcut hints** — every sticky-note context-menu item now shows its keyboard shortcut (⌘ on macOS / Ctrl on Windows), rendered right-aligned so the shortcuts are discoverable straight from the menu.
+
+### Changed
+- Version declarations aligned across `package.json` (root + desktop), `Cargo.toml`, `tauri.conf.json`, and the README to `0.6.0`.
+
 ## [0.5.0] — 2026-07-13
 
 ### New

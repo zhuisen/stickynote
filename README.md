@@ -2,7 +2,7 @@
 
 Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Apple-Stickies-style floating desktop notes, built on Tauri 2 + Tiptap + Yjs. Notes live as CRDT documents on disk; images are encrypted at rest. Each note is its own borderless, always-on-top desktop window.
 
-> Status: **0.5.0** — macOS + Windows installers via CI (see [Building installers](#building-installers)). Cross-device end-to-end-encrypted sync is built in (see [Sync](#sync)).
+> Status: **0.6.0** — macOS + Windows installers via CI (see [Building installers](#building-installers)). Cross-device end-to-end-encrypted sync is built in (see [Sync](#sync)).
 
 ## Features
 
@@ -17,12 +17,13 @@ Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Appl
 **Notes & windows (Apple-Stickies parity)**
 - One borderless always-on-top window per note · 8 bright Apple-style colors (auto-cycle on new note)
 - Fold to a single strip (persisted) · resize from edges/corners · cascade placement near screen center
-- Float on top ⌥⌘F · Translucent ⌥⌘T · Adjustable opacity (5 levels) · Collapse/Expand all · Bring all to front
+- Fold ⌥⌘. · Float on top ⌥⌘F · Translucent ⌥⌘T · Adjustable opacity (5 levels) · Collapse/Expand all · Bring all to front
 - **Global fade**: macOS `⌥⌘0` / Windows `Alt+H` to fade all notes; press again / `Alt+S` to restore (works from any app)
 - New note ⌘N (also global ⌘⇧N; Windows global `Alt+N`) · Delete ⌘W (empty = instant, has content = confirm)
 - **Tags**: right-click a note → 标签… (comma-separated). The manager's filter bar and each list row show them as colored pills (a stable hue per tag name, tuned for light/dark) — click a chip to filter, click again to clear; search matches tags too. Tags sync across devices.
 - **Richer note list**: each row shows a kind icon (📷/☑/📝), title, a dimmed body preview, relative edit time, and colored tag pills, with the note's color as a slim band down the left.
-- Tray icon → a card popover panel (new · hide/show all · fold/expand all · bring to front · list · quit) on either click · native macOS menu bar (文件 / 编辑 / 格式 / 颜色 / 窗口)
+- Tray icon → a card popover panel (new · hide/show all · fold/expand all · bring to front · list · ⚙ settings · quit) on either click · native macOS menu bar (文件 / 编辑 / 格式 / 颜色 / 窗口)
+- **Launch at login**: toggle in the popover's ⚙ settings card — macOS via a LaunchAgent, Windows via the registry Run key (`tauri-plugin-autostart`)
 - **Windows parity**: window opacity via layered windows; no menu bar — the ⌘ accelerators are mirrored as
   Ctrl+… in-app shortcuts, and the right-click menu carries the window ops (float / translucent / opacity / delete).
   Note: `Alt+H`/`Alt+S`/`Alt+N` are registered system-wide while stickynote runs (they shadow e.g. Outlook's Alt+S).
@@ -54,7 +55,7 @@ stickynote/
 ├── apps/
 │   ├── desktop/        # Tauri 2 app (Rust backend + Tiptap/Yjs webview)  ← the product
 │   │   ├── src/        #   TS: app.ts (manager) · sticky.ts (note window) · popover.ts (tray popover) · store.ts · types.ts
-│   │   └── src-tauri/  #   Rust: persistence, tray + popover, native macOS menu bar, window ops
+│   │   └── src-tauri/  #   Rust: persistence, tray + popover, native macOS menu bar, window ops, autostart
 │   └── demo/           # browser-only preview (no persistence)
 ├── packages/
 │   └── core/           # @stickynote/core — Yjs note doc, ids, blob crypto, sync provider (tested)

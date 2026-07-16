@@ -1,6 +1,6 @@
 {
   "name": "stickynote",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Cross-device (macOS + Windows) rich-text sticky-note app — self-hosted E2EE sync. See docs/BUILD_PLAN.md.",
   "packageManager": "pnpm@9.15.4",

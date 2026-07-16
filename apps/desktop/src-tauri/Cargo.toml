@@ -1,6 +1,6 @@
 [package]
 name = "stickynote-desktop"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "stickynote — local-first rich-text sticky-note desktop app"
 authors = ["stickynote"]
@@ -13,6 +13,7 @@ tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

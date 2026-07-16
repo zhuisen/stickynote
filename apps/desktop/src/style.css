@@ -296,3 +296,12 @@ body.popover .note .nt { font-size: 12.5px; font-weight: 560; white-space: nowra
 body.popover .ntags { display: flex; flex-wrap: wrap; gap: 4px; }
 body.popover .ptag { font-size: 10px; font-weight: 560; padding: 1px 7px 1px 5px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
 body.popover .ptag .tdot { width: 6px; height: 6px; }
+
+/* popover ⚙ settings button + the inline 开机自启 toggle switch */
+body.popover .iconbtn { border: none; background: transparent; color: var(--muted); font-size: 14px; cursor: pointer; padding: 2px 6px; border-radius: 6px; line-height: 1; }
+body.popover .iconbtn:hover, body.popover .iconbtn.on { background: rgba(127, 127, 127, 0.16); color: var(--fg); }
+body.popover .setcard .item.toggle { cursor: pointer; }
+body.popover .switch { width: 34px; height: 20px; border-radius: 999px; background: rgba(127, 127, 127, 0.38); position: relative; flex: none; transition: background 0.15s; }
+body.popover .switch.on { background: #34c759; }
+body.popover .switch .knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: left 0.15s; }
+body.popover .switch.on .knob { left: 16px; }
