@@ -35,7 +35,7 @@ Local-first, cross-platform (macOS + Windows) rich-text sticky-note app — Appl
 **Sync**
 - Off by default; open ⚙ → 同步设置. One device fills the relay URL (defaults to `wss://sync.doushutangmu.com`) + token, taps「生成匹配码」to copy a pairing code (relay + token + workspace key); the other device pastes it →同步.
 - End-to-end encrypted: each note's updates are sealed with a per-doc XChaCha20-Poly1305 key derived from the workspace key; the relay is a dumb, zero-knowledge broadcast + blob stash that only ever sees ciphertext. It compacts per-doc logs via client snapshots, persists to disk, and re-seeds on reconnect.
-- Self-hosting the relay: `pnpm --filter @stickynote/relay bundle` → run `dist/relay.cjs` with `PORT`, `RELAY_TOKEN`, and `RELAY_DATA_DIR` set (put it behind TLS for `wss://`).
+- Self-hosting the relay: `pnpm --filter @stickynote/relay bundle` → run `dist/relay.cjs` with `PORT`, `RELAY_TOKEN`, and `RELAY_DATA_DIR` set (put it behind TLS for `wss://`). The full deploy / update / host-migration runbook — including the verification chain and the ordering rules that avoid a Let's Encrypt rate-limit stall — is in [`docs/DEPLOY.md`](docs/DEPLOY.md).
 
 ## Architecture
 
@@ -56,6 +56,7 @@ stickynote/
 │   ├── desktop/        # Tauri 2 app (Rust backend + Tiptap/Yjs webview)  ← the product
 │   │   ├── src/        #   TS: app.ts (manager) · sticky.ts (note window) · popover.ts (tray popover) · store.ts · types.ts
 │   │   └── src-tauri/  #   Rust: persistence, tray + popover, native macOS menu bar, window ops, autostart
+│   ├── relay/          # @stickynote/relay — zero-knowledge WebSocket sync relay (tested; deployed separately, see docs/DEPLOY.md)
 │   └── demo/           # browser-only preview (no persistence)
 ├── packages/
 │   └── core/           # @stickynote/core — Yjs note doc, ids, blob crypto, sync provider (tested)
@@ -68,13 +69,19 @@ Requirements: Node ≥ 18, pnpm, Rust (stable) + the Tauri prerequisites for you
 
 ```bash
 pnpm install
-pnpm --filter @stickynote/desktop app      # tauri dev (Vite on :5181 + native window)
+STICKYNOTE_DEV_DATA=1 pnpm --filter @stickynote/desktop app   # tauri dev (Vite on :5181 + native window)
 ```
+
+> **Always set `STICKYNOTE_DEV_DATA=1` for dev runs.** Without it the dev build reads and writes the
+> *installed* app's real data directory, so iterating on dev can move or clobber your actual notes.
+> The variable switches the backend to a separate `stickynote-dev/` data dir; release builds always
+> use the stable `stickynote/` one.
 
 Other useful commands:
 
 ```bash
 pnpm --filter @stickynote/core test                 # vitest (core CRDT/crypto)
+pnpm --filter @stickynote/relay test                # vitest (relay E2E over a real WebSocket)
 pnpm --filter @stickynote/desktop exec tsc --noEmit  # typecheck
 ( cd apps/desktop/src-tauri && cargo check )         # Rust check
 pnpm --filter @stickynote/demo dev                   # browser preview
