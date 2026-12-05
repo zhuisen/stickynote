@@ -12,7 +12,7 @@ relay 是可选的：同步默认关闭，不配对就完全本地运行。
 
 | 项 | 值 |
 |---|---|
-| 主机 | `203.0.113.10`（Korea），`ssh -i ~/Documents/relay.pem ubuntu@203.0.113.10` |
+| 主机 | `203.0.113.10`，`ssh -i ~/Documents/relay.pem ubuntu@203.0.113.10` |
 | 部署目录 | `/home/ubuntu/stickynote-relay/`（`relay.cjs` + `data/`） |
 | 服务 | systemd `stickynote-relay`，监听 `127.0.0.1`/`0.0.0.0:8787` |
 | 入口 | Caddy（**原生 systemd**，非容器）反代 → `wss://sync.doushutangmu.com` |

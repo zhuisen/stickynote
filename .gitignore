@@ -25,3 +25,9 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+CLAUDE.md
+AGENTS.md
+memory.md
+memory/
+ai_index.md
+.claude/
