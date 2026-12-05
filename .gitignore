@@ -25,6 +25,7 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+current_status.md
 CLAUDE.md
 AGENTS.md
 memory.md
